@@ -1,16 +1,30 @@
 package biobuzz;
 
 import com.acmerobotics.dashboard.FtcDashboard;
+import com.acmerobotics.dashboard.canvas.Canvas;
+import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
+import com.qualcomm.hardware.bosch.BNO055IMU;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.limelightvision.LLResult;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
+import com.qualcomm.hardware.rev.RevBlinkinLedDriver;
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.AnalogInput;
 import com.qualcomm.robotcore.hardware.CRServo;
+import com.qualcomm.robotcore.hardware.ColorSensor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.DistanceSensor;
+import com.qualcomm.robotcore.hardware.LED;
+import com.qualcomm.robotcore.hardware.Servo;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.AxesOrder;
+import org.firstinspires.ftc.robotcore.external.navigation.AxesReference;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Orientation;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
@@ -21,7 +35,9 @@ import java.util.List;
 import java.util.Set;
 
 import biobuzz.subsystems.CRservoPID;
+import biobuzz.subsystems.MotorPID;
 import biobuzz.subsystems.VelocityPID;
+import biobuzz.tuning;
 
 @TeleOp
 public class coords_auto extends OpMode {
@@ -77,6 +93,8 @@ public class coords_auto extends OpMode {
     private double avgDistance = 0;
     private int detectedTagCount = 0;
 
+    double hood_start;
+
     // Define the specific 4 AprilTag IDs to target
     int[] targetTagIds = {30, 31, 32, 33, 34, 35, 36, 37};
     int[] secondtags = {31, 32};
@@ -108,6 +126,7 @@ public class coords_auto extends OpMode {
     private CRServo righthood;
     private CRServo lefthood;
 
+    private Servo hoodangle;
 
     VelocityPID leftshooterPID;
     VelocityPID rightshooterPID;
@@ -137,6 +156,8 @@ public class coords_auto extends OpMode {
         rightShoot = hardwareMap.get(DcMotorEx.class, "rightshoot");
         leftShoot = hardwareMap.get(DcMotorEx.class, "leftshoot");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
+
+        hoodangle = hardwareMap.get(Servo.class, "hoodangle");
 
         leftExt = hardwareMap.get(CRServo.class, "intake1");
         rightExt = hardwareMap.get(CRServo.class, "intake2");
@@ -182,8 +203,8 @@ public class coords_auto extends OpMode {
         rightExt.setDirection(DcMotorEx.Direction.REVERSE);
         lefthood.setDirection(DcMotorEx.Direction.REVERSE);
 
-        leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.REVERSE, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
-        rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
+        leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
+        rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.REVERSE, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
 
         lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
         righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
@@ -192,6 +213,7 @@ public class coords_auto extends OpMode {
         //initAprilTag();
         dashboard = FtcDashboard.getInstance();
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
+        hood_start = hoodangle();
     }
 
     @Override
@@ -201,8 +223,10 @@ public class coords_auto extends OpMode {
         Pose2D pose = pinpoint.getPosition();
 
         shooteravg = (leftshooterPID.velocity()+rightshooterPID.velocity())/2;
-        hood_position = hoodangle();
+        hood_position = hoodangle()-hood_start;
 
+        hoodangle.setPosition(tuning.hoodangle);
+        
         if (gamepad2.a){
             rightshooterPID.setTarget(tuning.targetvelo);
             leftshooterPID.setTarget(tuning.targetvelo);
@@ -253,8 +277,6 @@ public class coords_auto extends OpMode {
                 autohood = true;
             }
         }
-
-
 
 
         //use x to switch between the two shooting angles for hood

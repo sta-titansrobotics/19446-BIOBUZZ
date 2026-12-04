@@ -19,4 +19,6 @@ public class tuning {
     public static double hoodkd = 0;
 
     public static double startrotoffset = 0;
+
+    public static double hoodangle = 0;
 }
