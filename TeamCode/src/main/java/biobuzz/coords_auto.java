@@ -19,6 +19,7 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.LED;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.AxesOrder;
@@ -137,6 +138,7 @@ public class coords_auto extends OpMode {
     double shooteravg;
     double hood_position;
     boolean autohood;
+    boolean prepshoot;
 
     private GoBildaPinpointDriver pinpoint;
 
@@ -201,8 +203,8 @@ public class coords_auto extends OpMode {
         rightExt.setDirection(DcMotorEx.Direction.REVERSE);
         lefthood.setDirection(DcMotorEx.Direction.REVERSE);
 
-        leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
-        rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.REVERSE, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
+        leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin, tuning.voltagecomp);
+        rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.REVERSE, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin, tuning.voltagecomp);
 
         lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
         righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
@@ -212,6 +214,8 @@ public class coords_auto extends OpMode {
         dashboard = FtcDashboard.getInstance();
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
         hood_start = hoodangle();
+
+        hoodangle.scaleRange(0, 0.7);
     }
 
     @Override
@@ -224,7 +228,7 @@ public class coords_auto extends OpMode {
         hood_position = hoodangle()-hood_start;
 
         hoodangle.setPosition(tuning.hoodangle);
-        
+
         if (gamepad2.a){
             rightshooterPID.setTarget(tuning.targetvelo);
             leftshooterPID.setTarget(tuning.targetvelo);
@@ -233,12 +237,11 @@ public class coords_auto extends OpMode {
             leftshooterPID.setTarget(0);
         }
 
-        if (Math.abs(tuning.targetvelo-shooteravg)<50){
+        if (Math.abs(tuning.targetvelo-shooteravg)<150){
             readyToShoot = true;
         } else {
             readyToShoot = false;
         }
-
 
         if (gamepad2.right_trigger>0.1) {
             if (readyToShoot){
@@ -246,11 +249,11 @@ public class coords_auto extends OpMode {
                 transfer.setPower(gamepad2.right_trigger);
             } else {
                 intake.setPower(gamepad2.right_trigger);
-                transfer.setPower(-gamepad2.right_trigger);
+                transfer.setPower(-0.2);
             }
         } else if (gamepad2.left_trigger>0.1){
             intake.setPower(gamepad2.left_trigger);
-            transfer.setPower(-gamepad2.left_trigger);
+            transfer.setPower(-0.2);
         } else if (gamepad2.y){
             intake.setPower(-1);
             transfer.setPower(-1);
