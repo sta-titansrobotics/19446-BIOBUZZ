@@ -168,7 +168,6 @@ public class coords_auto extends OpMode {
         limelight3A.pipelineSwitch(0);
         limelight3A.start();
 
-
         //---------CHANGE---------------
         /*
         BNO055IMU.Parameters parameters = new BNO055IMU.Parameters();
