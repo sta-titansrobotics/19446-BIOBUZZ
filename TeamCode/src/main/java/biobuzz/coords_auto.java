@@ -140,7 +140,6 @@ public class coords_auto extends OpMode {
 
     private GoBildaPinpointDriver pinpoint;
 
-
     FtcDashboard dashboard;
 
     @Override
