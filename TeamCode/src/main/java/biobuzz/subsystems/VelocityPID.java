@@ -4,6 +4,7 @@ import com.acmerobotics.dashboard.FtcDashboard;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 
@@ -17,6 +18,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
  */
 public class VelocityPID {
     private DcMotor motor;
+    private VoltageSensor voltageSensor;
 
     // PID State Variables
     double preverr = 0;
@@ -25,6 +27,7 @@ public class VelocityPID {
     private double deriv = 0;
     private double integ = 0;
     private double target = 0;
+    private double voltage_compensation = 0;
 
 
     private ElapsedTime timer = new ElapsedTime();
@@ -36,8 +39,9 @@ public class VelocityPID {
     }
 
     //configuring motor to control
-    public VelocityPID(HardwareMap hardwareMap, String motor_name, DcMotorSimple.Direction direction, double kp, double ki, double kd, double kf, double max_power, double min_power){
+    public VelocityPID(HardwareMap hardwareMap, String motor_name, DcMotorSimple.Direction direction, double kp, double ki, double kd, double kf, double max_power, double min_power, double Voltage_compensation){
         motor = hardwareMap.get(DcMotor.class, motor_name);
+        voltageSensor = hardwareMap.get(VoltageSensor.class, "Control Hub");
         motor.setDirection(direction);
         motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
 
@@ -47,6 +51,7 @@ public class VelocityPID {
         this.kf = kf;
         this.max = max_power;
         this.min = min_power;
+        this.voltage_compensation = Voltage_compensation;
 
         //reset values
         timer.reset();
@@ -92,7 +97,7 @@ public class VelocityPID {
         }
 
         //power calculation
-        double power = (kp * error) + (ki * integ) + (kd * deriv) + (kf*Math.abs(target));
+        double power = (kp * error) + (ki * integ) + (kd * deriv) + (kf*target*voltage_compensation*voltageSensor.getVoltage());
         motor.setPower(clamp(power, min, max));
 
         //telemetry
