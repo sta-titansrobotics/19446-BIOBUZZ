@@ -233,7 +233,7 @@ public class coords_auto extends OpMode {
             leftshooterPID.setTarget(0);
         }
 
-        if (Math.abs(tuning.targetvelo-shooteravg)<50){
+        if (Math.abs(tuning.targetvelo-shooteravg)<150){
             readyToShoot = true;
         } else {
             readyToShoot = false;

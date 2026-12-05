@@ -25,6 +25,8 @@ import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.hardware.AnalogInput;
+import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.util.ElapsedTime;
@@ -33,6 +35,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
+import biobuzz.subsystems.CRservoPID;
 import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
 
@@ -52,12 +55,28 @@ public class OneTipParkRed extends LinearOpMode {
     private static final double TARGET_SHOOT_VELOCITY = 740;
 
     // Limelight
+    private double avgTx = 0;
     private double avgTy = 0;
+    private double avgDistance = 0;
+    private double distance;
     private int detectedTagCount = 0;
     private double tyBefore = 0;
     private boolean hiveTipped = false;
-    private static final double TIP_TY_DROP = 5.0; // degrees — MEASURE THIS on the bench
     private static final int[] TARGET_TAG_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
+
+    // Turret (same hardware as TeleOp: the two hood CR servos + the encoder)
+    private CRServo lefthood;
+    private CRServo righthood;
+    private AnalogInput hoodEncoder;
+    private CRservoPID lefthoodPID;
+    private CRservoPID righthoodPID;
+    private double lastAngles2;
+    private double angle2;
+
+    private static final double TURRET_DEADBAND_DEG = 2.0;
+    private static final double TURRET_MIN_ANGLE = -170; // degrees from the init position
+    private static final double TURRET_MAX_ANGLE = 170;
+    private static final double AIM_TIMEOUT_SECONDS = 2.0; // give up aiming after this
 
 
     // Poses
@@ -109,24 +128,64 @@ public class OneTipParkRed extends LinearOpMode {
         @Override public void end(EndCondition endCondition) {}
     }
 
+    private double hoodangle() {
+        double angles = hoodEncoder.getVoltage() / 3.3 * 360;
+        double deltaAngle = angles - lastAngles2;
+        if (deltaAngle < -180) deltaAngle += 360;
+        else if (deltaAngle > 180) deltaAngle -= 360;
+        angle2 += deltaAngle;
+        lastAngles2 = angles;
+        return angle2;
+    }
+
+    private double clamp(double value, double min, double max) {
+        return Math.min(Math.max(value, min), max);
+    }
+
+
     private void updateLimelight() {
         if (limelight3A == null) return;
         LLResult result = limelight3A.getLatestResult();
         if (result == null || !result.isValid()) {
             detectedTagCount = 0;
+            avgTx = 0;
             avgTy = 0;
+            avgDistance = 0;
+            distance = 0;
             return;
         }
+        double sumTx = 0;
         double sumTy = 0;
+        double sumArea = 0;
         Set<Integer> seen = new HashSet<>();
         for (LLResultTypes.FiducialResult f : result.getFiducialResults()) {
             int id = f.getFiducialId();
             boolean target = false;
             for (int t : TARGET_TAG_IDS) if (t == id) target = true;
-            if (target && seen.add(id)) sumTy += f.getTargetYDegrees();
+            if (target && seen.add(id)) {
+                sumTx += f.getTargetXDegrees();
+                sumTy += f.getTargetYDegrees();
+                sumArea += f.getTargetArea();
+            }
         }
         detectedTagCount = seen.size();
-        avgTy = detectedTagCount > 0 ? sumTy / detectedTagCount : 0;
+        if (detectedTagCount > 0) {
+            avgTx = sumTx / detectedTagCount;
+            avgTy = sumTy / detectedTagCount;
+            // The SDK gives target area as 0-1; the formula needs 0-100.
+            avgDistance = getDistanceFromTag(sumArea / detectedTagCount * 100.0);
+            distance = avgDistance;
+        } else {
+            avgTx = 0;
+            avgTy = 0;
+            avgDistance = 0;
+            distance = 0;
+        }
+    }
+
+    public double getDistanceFromTag(double ta) {
+        // Power regression of distance vs. target area from observed values.
+        return 157.6 * Math.pow(ta, -0.584);
     }
 
     private Command recordTyBefore() {
@@ -148,14 +207,61 @@ public class OneTipParkRed extends LinearOpMode {
         };
     }
 
+    private Command aimTurret() {
+        return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+
+            @Override
+            public void start() {
+                timer.reset();
+                // Tag's absolute angle = current turret angle + tx.
+                double target = clamp(hoodangle() + (-1 * avgTx), TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
+                lefthoodPID.setTarget(target);
+                righthoodPID.setTarget(target);
+            }
+
+            @Override public void execute() {
+                if (detectedTagCount > 0) {
+                    lefthoodPID.update(hoodangle());
+                    righthoodPID.update(hoodangle());
+                } else {
+                    lefthoodPID.stop();
+                    righthoodPID.stop();
+                    lefthood.setPower(0);
+                    righthood.setPower(0);
+                }
+            }
+
+            @Override
+            public boolean done() {
+                return (detectedTagCount > 0 && Math.abs(avgTx) < TURRET_DEADBAND_DEG)
+                        || timer.seconds() > AIM_TIMEOUT_SECONDS;
+            }
+
+            @Override
+            public void end(EndCondition endCondition) {
+                lefthoodPID.stop();
+                righthoodPID.stop();
+                lefthood.setPower(0);
+                righthood.setPower(0);
+            }
+        };
+    }
+
 
     /**
      * Command to spin up the shooter flywheel to target velocity and wait until within tolerance.
      */
-    private Command spinUpShooter(double targetRPM) {
+    private Command spinUpShooter(double fallbackRPM) {
         return new BaseCommand() {
+            private double targetRPM;
+
             @Override
             public void start() {
+                targetRPM = fallbackRPM;
+                if (detectedTagCount > 0 && avgDistance > 0) {
+                    targetRPM = 880 + 2.71 * avgDistance - 0.00217 * avgDistance * avgDistance;
+                }
                 leftshooterPID.setTarget(targetRPM);
                 rightshooterPID.setTarget(targetRPM);
             }
@@ -248,6 +354,7 @@ public class OneTipParkRed extends LinearOpMode {
         return sequential(
 
                 recordTyBefore(),
+                aimTurret(),
                 spinUpShooter(TARGET_SHOOT_VELOCITY),
                 shootElements(5.0),
 
@@ -262,13 +369,12 @@ public class OneTipParkRed extends LinearOpMode {
 
                 follow(follower, path2()),
 
-
-
                 conditional(
                         () -> hiveTipped,
                         sequential(                          // true: it tipped, skip volley 2
                                 follow(follower, path5()),
 
+                                aimTurret(),
                                 spinUpShooter(TARGET_SHOOT_VELOCITY),
                                 shootElements(5.0),
 
@@ -277,6 +383,7 @@ public class OneTipParkRed extends LinearOpMode {
                                 follow(follower, path6())
                         ),
                         sequential(                          // false: didn't tip, shoot volley 2
+                                aimTurret(),
                                 spinUpShooter(TARGET_SHOOT_VELOCITY),
                                 shootElements(5.0),
                                 stopShooter(),
@@ -299,6 +406,18 @@ public class OneTipParkRed extends LinearOpMode {
         // Mechanisms initialization
         intake = hardwareMap.get(DcMotorEx.class, "intake");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
+
+        // Turret
+        lefthood = hardwareMap.get(CRServo.class, "lefthood");
+        righthood = hardwareMap.get(CRServo.class, "righthood");
+        hoodEncoder = hardwareMap.get(AnalogInput.class, "encoder");
+        lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD,
+                tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
+        righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD,
+                tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
+        // Seed the unwrapper so the turret angle reads 0 at the init position.
+        lastAngles2 = hoodEncoder.getVoltage() / 3.3 * 360;
+        angle2 = 0;
 
         limelight3A = hardwareMap.get(Limelight3A.class, "limelight");
         limelight3A.pipelineSwitch(0);
@@ -335,9 +454,12 @@ public class OneTipParkRed extends LinearOpMode {
             telemetry.addData("Left Shooter Velocity", "%.1f", leftshooterPID.velocity());
             telemetry.addData("Right Shooter Velocity", "%.1f", rightshooterPID.velocity());
             telemetry.addData("Tags", detectedTagCount);
+            telemetry.addData("Avg TX", "%.2f", avgTx);
             telemetry.addData("Avg TY", "%.2f", avgTy);
+            telemetry.addData("Avg Distance", "%.1f", avgDistance);
             telemetry.addData("TY before", "%.2f", tyBefore);
             telemetry.addData("HIVE tipped", hiveTipped);
+            telemetry.addData("Turret angle", "%.1f", hoodangle());
 
             if (follower.currentPath() != null) {
                 telemetry.addData("Current path distance remaining", follower.distanceToEndpoint());
