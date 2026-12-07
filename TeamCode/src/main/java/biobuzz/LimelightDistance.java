@@ -10,6 +10,7 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Set;
 
 import biobuzz.subsystems.VelocityPID;
+import biobuzz.tuning;
 
 /**
  * Standalone bench-tuning OpMode (no ShooterCurves dependency).
@@ -40,9 +42,17 @@ import biobuzz.subsystems.VelocityPID;
  * ShooterCurves when done. Dashboard edits reset on app restart, so write
  * finals into the code.
  *
+ * Flywheels run through the same VelocityPID + tuning gains as coords_auto,
+ * so the speeds fitted here are the speeds TeleOp will actually hold.
+ *
+ * Scope: distance, flywheel speed, and hood position only. This OpMode does
+ * not set or emulate a test voltage. VelocityPID still receives
+ * tuning.voltagecomp from the tuning class, but LimelightDistance does not
+ * read battery voltage or display voltage telemetry.
+ *
  * Controls (gamepad2): A hold = spin flywheels, right trigger = feed (only at
- * speed), left trigger = outtake, X = hood curve/manual toggle,
- * dpad up/down = manual hood position +-0.02.
+ * speed), left trigger = outtake, Y = RPM manual/predicted toggle,
+ * X = hood curve/manual toggle, dpad up/down = manual hood position +-0.02.
  */
 @Config
 @TeleOp
@@ -51,16 +61,17 @@ public class LimelightDistance extends OpMode {
     private Limelight3A limelight3A;
     private GoBildaPinpointDriver pinpoint;
     private Servo hoodServo;
-    private DcMotorEx leftShoot;
-    private DcMotorEx rightShoot;
+    private VelocityPID leftshooterPID;
+    private VelocityPID rightshooterPID;
     private DcMotorEx intake;
     private DcMotorEx transfer;
 
     private double distance;
     private double avgAreaPct;   // tuning input: avg per-fiducial area x100 (matches coords_auto)
-    private final int[] targetTagIds = {30, 31, 32, 33};
+    private final int[] targetTagIds = {30, 31, 32, 33, 34, 35, 36, 37};
     private double curveRPM;
     private double targetRPM;
+    private double lastSpinTarget = -1000;  // last value sent to VelocityPID.setTarget()
     private double curveHoodPos;
     private double targetHoodPos;
     private String hoodMode = "CURVE";
@@ -68,7 +79,17 @@ public class LimelightDistance extends OpMode {
     // Hood manual control (gamepad2): X toggles curve/manual, dpad up/down steps 0.02.
     private boolean hoodManual = false;
     private double manualHoodPos = 0.35;
-    private boolean prevX, prevUp, prevDown;
+    private boolean rpmManual = true;   // true = MANUAL_RPM, false = predicted curveRPM
+    private String rpmMode = "MANUAL";
+    private boolean prevX, prevUp, prevDown, prevA, prevY;
+
+    // Flywheel-speed telemetry: spin-up time and steady-state average per A press.
+    private final ElapsedTime spinTimer = new ElapsedTime();
+    private boolean spinTiming = false;
+    private double spinUpMs = -1;
+    private double steadyVelSum = 0;
+    private int steadySamples = 0;
+    private double steadyAvgVel = 0;
 
     // Distance curve: distance = DIST_K * ta^DIST_EXP
     // (ta in percent 0-100, distance in inches)
@@ -79,7 +100,7 @@ public class LimelightDistance extends OpMode {
     public static double VEL_A = 880;
     public static double VEL_B = 2.71;
     public static double VEL_C = -0.00217;
-    public static double MANUAL_RPM = 0;   // >0 = fixed flywheel speed, 0 = use curve
+    public static double MANUAL_RPM = 750;   // manual-mode flywheel speed; Y toggles manual/predicted
 
     // Hood curve: servoPos = HOOD_POS_A + HOOD_POS_B*d + HOOD_POS_C*d^2 (d in inches)
     // Servo position: 0.0 = hood straight, 0.7 = max bend.
@@ -91,6 +112,8 @@ public class LimelightDistance extends OpMode {
     public static double HOOD_SERVO_MIN = 0.0;
     public static double HOOD_SERVO_MAX = 0.7;
 
+    // hood angle 0.7
+
     @Override
     public void init(){
         limelight3A = hardwareMap.get(Limelight3A.class, "limelight");
@@ -100,19 +123,9 @@ public class LimelightDistance extends OpMode {
         hoodServo = hardwareMap.get(Servo.class, "hoodangle");
         hoodServo.setPosition(0.35);
 
-        leftShoot = hardwareMap.get(DcMotorEx.class, "leftshoot");
-        rightShoot = hardwareMap.get(DcMotorEx.class, "rightshoot");
-
-        //leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
-        //rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.REVERSE, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin);
-
-        // Directions match coords_auto (match-proven): positive velocity shoots forward.
-        leftShoot.setDirection(DcMotor.Direction.FORWARD);
-        rightShoot.setDirection(DcMotor.Direction.REVERSE);
-        leftShoot.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        rightShoot.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        leftShoot.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
-        rightShoot.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
+        // Same VelocityPID + tuning gains as TeleOp, so bench speeds transfer.
+        leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin, tuning.voltagecomp);
+        rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.REVERSE, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin, tuning.voltagecomp);
 
         intake = hardwareMap.get(DcMotorEx.class, "intake");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
@@ -140,6 +153,10 @@ public class LimelightDistance extends OpMode {
         boolean down = gamepad2.dpad_down;
         if (down && !prevDown) manualHoodPos = clamp(manualHoodPos - 0.02, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
         prevDown = down;
+        boolean y = gamepad2.y;
+        if (y && !prevY) rpmManual = !rpmManual;
+        prevY = y;
+        rpmMode = rpmManual ? "MANUAL" : "PREDICTED";
 
         LLResult llResult = limelight3A.getLatestResult();
         boolean valid = (llResult != null && llResult.isValid());
@@ -162,13 +179,13 @@ public class LimelightDistance extends OpMode {
                 distance = getDistanceFromTag(avgAreaPct);
                 curveRPM = getVelocityFromDistance(distance);
                 curveHoodPos = getHoodPosFromDistance(distance);
-                targetRPM = (MANUAL_RPM > 0) ? MANUAL_RPM : curveRPM;
+                targetRPM = rpmManual ? MANUAL_RPM : curveRPM;
             }
         }
         if (!valid) {
-            // No tag: flywheels fall back to MANUAL_RPM so you can still test-shoot,
-            // and the hood stays under manual control.
-            targetRPM = (MANUAL_RPM > 0) ? MANUAL_RPM : 0;
+            // No tag: manual mode can still test-shoot at MANUAL_RPM;
+            // predicted mode has no distance, so target is 0.
+            targetRPM = rpmManual ? MANUAL_RPM : 0;
         }
 
         // --- hood position selection: Dashboard override > gamepad manual > curve ---
@@ -185,12 +202,42 @@ public class LimelightDistance extends OpMode {
         targetHoodPos = clamp(targetHoodPos, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
         hoodServo.setPosition(targetHoodPos);
 
-        // --- flywheels: hold gamepad2.a to spin at targetRPM ---
+        // --- flywheels: hold gamepad2.a to spin at targetRPM through VelocityPID ---
         double spinTarget = gamepad2.a ? targetRPM : 0;
-        leftShoot.setVelocity(spinTarget);
-        rightShoot.setVelocity(spinTarget);
-        double avgVel = (leftShoot.getVelocity() + rightShoot.getVelocity()) / 2.0;
+        // Only re-set the target on a real change (>5 ticks/s): setTarget()
+        // resets the PID's I/D terms, so calling it every loop on Limelight
+        // noise would keep wiping the integral.
+        if (Math.abs(spinTarget - lastSpinTarget) > 5.0) {
+            leftshooterPID.setTarget(spinTarget);
+            rightshooterPID.setTarget(spinTarget);
+            lastSpinTarget = spinTarget;
+        }
+        leftshooterPID.update();
+        rightshooterPID.update();
+        double avgVel = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
         boolean atSpeed = gamepad2.a && Math.abs(avgVel - targetRPM) < 50;
+
+        // --- flywheel speed tracking: one measurement set per A press ---
+        if (gamepad2.a && !prevA) {
+            spinTimer.reset();
+            spinTiming = true;
+            spinUpMs = -1;
+            steadyVelSum = 0;
+            steadySamples = 0;
+            steadyAvgVel = 0;
+        }
+        if (gamepad2.a) {
+            if (spinTiming && atSpeed) {
+                spinUpMs = spinTimer.milliseconds();
+                spinTiming = false;
+            }
+            if (atSpeed) {
+                steadyVelSum += avgVel;
+                steadySamples++;
+                steadyAvgVel = steadyVelSum / steadySamples;
+            }
+        }
+        prevA = gamepad2.a;
 
         // --- feed: right trigger feeds only at speed (mirrors TeleOp gate) ---
         if (gamepad2.right_trigger > 0.1) {
@@ -221,8 +268,14 @@ public class LimelightDistance extends OpMode {
             telemetry.addLine("NO TARGET");
         }
         telemetry.addData("Target RPM", "%.0f", targetRPM);
-        telemetry.addData("Flywheel L/R vel", "%.0f / %.0f", leftShoot.getVelocity(), rightShoot.getVelocity());
+        telemetry.addData("RPM Mode", rpmMode);
+        telemetry.addData("PID target", "%.0f", lastSpinTarget);
+        telemetry.addData("Flywheel L/R vel", "%.0f / %.0f", leftshooterPID.velocity(), rightshooterPID.velocity());
+        telemetry.addData("Flywheel avg", "%.0f", avgVel);
         telemetry.addData("At speed", atSpeed);
+        telemetry.addData("Vel error", "%.0f", targetRPM - avgVel);
+        telemetry.addData("Spin-up ms", "%.0f", spinUpMs);
+        telemetry.addData("Steady avg", "%.0f", steadyAvgVel);
         telemetry.addData("Hood Mode", hoodMode);
         telemetry.addData("Target Hood Pos", "%.3f", targetHoodPos);
         telemetry.update();
@@ -230,8 +283,8 @@ public class LimelightDistance extends OpMode {
 
     @Override
     public void stop(){
-        leftShoot.setVelocity(0);
-        rightShoot.setVelocity(0);
+        leftshooterPID.stop();
+        rightshooterPID.stop();
     }
 
     public double getDistanceFromTag(double ta){
