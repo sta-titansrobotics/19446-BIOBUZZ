@@ -68,7 +68,7 @@ public class LimelightDistance extends OpMode {
 
     private double distance;
     private double avgAreaPct;   // tuning input: avg per-fiducial area x100 (matches coords_auto)
-    private final int[] targetTagIds = {30, 31, 32, 33, 34, 35, 36, 37};
+    private final int[] targetTagIds = {30, 31, 32, 33};
     private double curveRPM;
     private double targetRPM;
     private double lastSpinTarget = -1000;  // last value sent to VelocityPID.setTarget()
@@ -93,8 +93,8 @@ public class LimelightDistance extends OpMode {
 
     // Distance curve: distance = DIST_K * ta^DIST_EXP
     // (ta in percent 0-100, distance in inches)
-    public static double DIST_K = 157.6;
-    public static double DIST_EXP = -0.584;
+    public static double DIST_K = 15.35684;
+    public static double DIST_EXP = -1.0311;
     // Flywheel curve: rpm = VEL_A + VEL_B*d + VEL_C*d^2 (d in inches)
     // NOTE: these "RPM" values are flywheel ticks/s, same units as coords_auto targetvelo.
     public static double VEL_A = 880;

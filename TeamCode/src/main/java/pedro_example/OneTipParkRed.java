@@ -52,7 +52,7 @@ public class OneTipParkRed extends LinearOpMode {
     private Limelight3A limelight3A;
 
     // Target velocity setting for flywheel
-    private static final double TARGET_SHOOT_VELOCITY = 740;
+    private static final double TARGET_SHOOT_VELOCITY = 750;
 
     // Limelight
     private double avgTx = 0;
@@ -259,9 +259,7 @@ public class OneTipParkRed extends LinearOpMode {
             @Override
             public void start() {
                 targetRPM = fallbackRPM;
-                if (detectedTagCount > 0 && avgDistance > 0) {
-                    targetRPM = 880 + 2.71 * avgDistance - 0.00217 * avgDistance * avgDistance;
-                }
+
                 leftshooterPID.setTarget(targetRPM);
                 rightshooterPID.setTarget(targetRPM);
             }

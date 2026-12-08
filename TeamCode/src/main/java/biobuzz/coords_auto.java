@@ -580,8 +580,23 @@ public class coords_auto extends OpMode {
     }
 
     public double getDistanceFromTag(double ta){
-        // This equation is derived from a power regression of distance vs. target area
-        // from a table of observed values.
-        return 157.6 * Math.pow(ta, -0.584);
+        // ta is a PERCENTAGE (0-100): per-fiducial getTargetArea() gives 0-1,
+        // averaged and multiplied by 100 above — same input coords_auto uses.
+        return 15.35684 * Math.pow(ta, -1.0311);
     }
+
+    public double getVelocityFromDistance(double d){
+        // Quadratic fit from bench testing: spin the flywheels to this speed
+        // and the balls land in the CELL from distance d (inches).
+        return 540.77603 + 0.754666 * d + 0.0565717 * d * d;
+    }
+
+    public double getHoodPosFromDistance(double d){
+        // Quadratic fit from bench testing: hood servo position (0 = straight,
+        // 0.7 = max bend) that centers the balls in the CELL from distance d,
+        // at the curve flywheel speed.
+        return clamp(0.304788 + 0.00965501 * d + -0.0000258613 * d * d, 0, 0.7);
+    }
+
+
 }
