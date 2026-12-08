@@ -129,6 +129,8 @@ public class coords_auto extends OpMode {
 
     private Servo hoodangle;
 
+    private AnalogInput hoodvolt;
+
     VelocityPID leftshooterPID;
     VelocityPID rightshooterPID;
     CRservoPID righthoodPID;
@@ -169,6 +171,8 @@ public class coords_auto extends OpMode {
         limelight3A = hardwareMap.get(Limelight3A.class, "limelight");
         limelight3A.pipelineSwitch(0);
         limelight3A.start();
+
+        hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
 
         //---------CHANGE---------------
         /*
@@ -213,7 +217,6 @@ public class coords_auto extends OpMode {
         //initAprilTag();
         dashboard = FtcDashboard.getInstance();
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
-        hood_start = hoodangle();
 
         hoodangle.scaleRange(0, 0.7);
     }
@@ -351,8 +354,8 @@ public class coords_auto extends OpMode {
 
         //the dir variable is the variable that determines where we want to be on the sine wave
 
-        //if (gamepad1.left_trigger>0.8&&gamepad1.right_trigger>0.8)
-        //    imureset = fieldangle();
+        if (gamepad1.left_trigger>0.8&&gamepad1.right_trigger>0.8)
+            imureset = fieldangle();
 
         rot = gamepad1.right_stick_x;
 
@@ -439,6 +442,10 @@ public class coords_auto extends OpMode {
             }
         }
 
+
+
+        hood_start = hoodangle();
+        telemetry.addData("encoder", hoodangle());
         telemetry.update();
     }
 
@@ -455,7 +462,6 @@ public class coords_auto extends OpMode {
     public void stop() {}
 
     private double hoodangle() {
-        AnalogInput hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
         double angles = hoodvolt.getVoltage()/3.3*360;
 
         double deltaAngle = angles - lastAngles2;
