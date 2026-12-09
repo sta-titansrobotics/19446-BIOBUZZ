@@ -19,6 +19,7 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.LED;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.AxesOrder;
@@ -128,6 +129,8 @@ public class coords_auto_duplicate extends OpMode {
 
     private Servo hoodangle;
 
+    private AnalogInput hoodvolt;
+
     VelocityPID leftshooterPID;
     VelocityPID rightshooterPID;
     CRservoPID righthoodPID;
@@ -137,6 +140,25 @@ public class coords_auto_duplicate extends OpMode {
     double shooteravg;
     double hood_position;
     boolean autohood;
+    boolean prepshoot;
+
+    double targetVelo = 0;
+    double lastSpinTarget = -1000;
+    double targetHoodPos = 0.35;
+    double hoodTrim = 0;
+    boolean prevUp = false;
+    boolean prevDown = false;
+    boolean turretTargetSet = false;
+    double turretTargetDeg = 0;
+
+    // Odometry
+    double target1X = 57.8;
+    double target1Y = 55.53;
+    double target2X = 57.8;
+    double target2Y = 83.84;
+
+
+
 
     private GoBildaPinpointDriver pinpoint;
 
@@ -167,6 +189,8 @@ public class coords_auto_duplicate extends OpMode {
         limelight3A = hardwareMap.get(Limelight3A.class, "limelight");
         limelight3A.pipelineSwitch(0);
         limelight3A.start();
+
+        hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
 
         //---------CHANGE---------------
         /*
@@ -211,34 +235,43 @@ public class coords_auto_duplicate extends OpMode {
         //initAprilTag();
         dashboard = FtcDashboard.getInstance();
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
-        hood_start = hoodangle();
+
+        hoodangle.scaleRange(0, 0.7);
+        hoodangle.setPosition(clamp(targetHoodPos / 0.7, 0, 1));
     }
 
     @Override
     public void loop() {
 
         pinpoint.update();
+        updateLimelight();
         Pose2D pose = pinpoint.getPosition();
 
-        shooteravg = (leftshooterPID.velocity()+rightshooterPID.velocity())/2;
-        hood_position = hoodangle()-hood_start;
+        shooteravg = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
+        hood_position = hoodangle() - hood_start;
 
-        hoodangle.setPosition(tuning.hoodangle);
+        boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
 
-        if (gamepad2.a){
-            rightshooterPID.setTarget(tuning.targetvelo);
-            leftshooterPID.setTarget(tuning.targetvelo);
-        } else {
-            rightshooterPID.setTarget(0);
-            leftshooterPID.setTarget(0);
+        targetVelo = tagsVisible ? getVelocityFromDistance(avgDistance) : tuning.targetvelo;
+        double spinTarget = gamepad2.a ? targetVelo : 0;
+        if (Math.abs(spinTarget - lastSpinTarget) > 5) {
+            leftshooterPID.setTarget(spinTarget);
+            rightshooterPID.setTarget(spinTarget);
+            lastSpinTarget = spinTarget;
         }
+        readyToShoot = gamepad2.a && Math.abs(targetVelo - shooteravg) < 50;
 
-        if (Math.abs(tuning.targetvelo-shooteravg)<50){
-            readyToShoot = true;
-        } else {
-            readyToShoot = false;
+        boolean up = gamepad2.dpad_up;
+        if (up && !prevUp) hoodTrim = clamp(hoodTrim + 0.02, -0.15, 0.15);
+        prevUp = up;
+        boolean down = gamepad2.dpad_down;
+        if (down && !prevDown) hoodTrim = clamp(hoodTrim - 0.02, -0.15, 0.15);
+        prevDown = down;
+
+        if (tagsVisible) {
+            targetHoodPos = clamp(getHoodPosFromDistance(avgDistance) + hoodTrim, 0, 0.7);
         }
-
+        hoodangle.setPosition(targetHoodPos);
 
         if (gamepad2.right_trigger>0.1) {
             if (readyToShoot){
@@ -246,11 +279,11 @@ public class coords_auto_duplicate extends OpMode {
                 transfer.setPower(gamepad2.right_trigger);
             } else {
                 intake.setPower(gamepad2.right_trigger);
-                transfer.setPower(-gamepad2.right_trigger);
+                transfer.setPower(-0.3);
             }
         } else if (gamepad2.left_trigger>0.1){
             intake.setPower(gamepad2.left_trigger);
-            transfer.setPower(-gamepad2.left_trigger);
+            transfer.setPower(-0.3);
         } else if (gamepad2.y){
             intake.setPower(-1);
             transfer.setPower(-1);
@@ -348,8 +381,8 @@ public class coords_auto_duplicate extends OpMode {
 
         //the dir variable is the variable that determines where we want to be on the sine wave
 
-        //if (gamepad1.left_trigger>0.8&&gamepad1.right_trigger>0.8)
-        //    imureset = fieldangle();
+        if (gamepad1.left_trigger>0.8&&gamepad1.right_trigger>0.8)
+            imureset = fieldangle();
 
         rot = gamepad1.right_stick_x;
 
@@ -389,6 +422,10 @@ public class coords_auto_duplicate extends OpMode {
 
         telemetry.addData("right flywheel spin", rightshooterPID.velocity());
         telemetry.addData("left flywheel spin", leftshooterPID.velocity());
+        telemetry.addData("Avg Distance", avgDistance);
+        telemetry.addData("Target Velo", targetVelo);
+        telemetry.addData("Hood servo pos", targetHoodPos);
+        telemetry.addData("Ready to shoot", readyToShoot);
 
 
         telemetry.addData("intake power", intake.getPower());
@@ -414,7 +451,6 @@ public class coords_auto_duplicate extends OpMode {
         //updateLimelight();
         leftshooterPID.update();
         rightshooterPID.update();
-        updateLimelight();
         telemetry.update();
     }
 
@@ -436,6 +472,10 @@ public class coords_auto_duplicate extends OpMode {
             }
         }
 
+
+
+        hood_start = hoodangle();
+        telemetry.addData("encoder", hoodangle());
         telemetry.update();
     }
 
@@ -449,10 +489,12 @@ public class coords_auto_duplicate extends OpMode {
 
     /** We do not use this because everything should automatically disable **/
     @Override
-    public void stop() {}
+    public void stop() {
+        if (leftshooterPID != null) leftshooterPID.stop();
+        if (rightshooterPID != null) rightshooterPID.stop();
+    }
 
     private double hoodangle() {
-        AnalogInput hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
         double angles = hoodvolt.getVoltage()/3.3*360;
 
         double deltaAngle = angles - lastAngles2;
@@ -510,7 +552,7 @@ public class coords_auto_duplicate extends OpMode {
     private void updateLimelight() {
         if (limelight3A == null) return;
 
-        limelight3A.updateRobotOrientation(getAngle());
+        limelight3A.updateRobotOrientation(pinpoint.getHeading(AngleUnit.DEGREES));
         llResult = limelight3A.getLatestResult();
 
         if (llResult != null && llResult.isValid()) {
@@ -534,7 +576,7 @@ public class coords_auto_duplicate extends OpMode {
 
             int count = seenTagIds.size();
 
-            if (count == 4) {
+            if (count >= 1) {
                 detectedTagCount = count;
                 avgTx = sumTx / count;
                 avgTy = sumTy / count;
@@ -571,8 +613,19 @@ public class coords_auto_duplicate extends OpMode {
     }
 
     public double getDistanceFromTag(double ta){
-        // This equation is derived from a power regression of distance vs. target area
-        // from a table of observed values.
-        return 157.6 * Math.pow(ta, -0.584);
+
+        return 15.35684 * Math.pow(ta, -1.0311);
     }
+
+    public double getVelocityFromDistance(double d){
+
+        return 620.919 - 0.138411 * d + 0.025 * d * d;
+    }
+
+    public double getHoodPosFromDistance(double d){
+
+        return clamp(0.234788 + 0.00965501 * d + -0.000005 * d * d, 0, 0.7);
+    }
+
+
 }
