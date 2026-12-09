@@ -142,6 +142,15 @@ public class coords_auto extends OpMode {
     boolean autohood;
     boolean prepshoot;
 
+    double targetVelo = 0;
+    double lastSpinTarget = -1000;
+    double targetHoodPos = 0.35;
+    double hoodTrim = 0;
+    boolean prevUp = false;
+    boolean prevDown = false;
+    boolean turretTargetSet = false;
+    double turretTargetDeg = 0;
+
     private GoBildaPinpointDriver pinpoint;
 
     FtcDashboard dashboard;
@@ -219,32 +228,41 @@ public class coords_auto extends OpMode {
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
 
         hoodangle.scaleRange(0, 0.7);
+        hoodangle.setPosition(clamp(targetHoodPos / 0.7, 0, 1));
     }
 
     @Override
     public void loop() {
 
         pinpoint.update();
+        updateLimelight();
         Pose2D pose = pinpoint.getPosition();
 
-        shooteravg = (leftshooterPID.velocity()+rightshooterPID.velocity())/2;
-        hood_position = hoodangle()-hood_start;
+        shooteravg = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
+        hood_position = hoodangle() - hood_start;
 
-        hoodangle.setPosition(tuning.hoodangle);
+        boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
 
-        if (gamepad2.a){
-            rightshooterPID.setTarget(tuning.targetvelo);
-            leftshooterPID.setTarget(tuning.targetvelo);
-        } else {
-            rightshooterPID.setTarget(0);
-            leftshooterPID.setTarget(0);
+        targetVelo = tagsVisible ? getVelocityFromDistance(avgDistance) : tuning.targetvelo;
+        double spinTarget = gamepad2.a ? targetVelo : 0;
+        if (Math.abs(spinTarget - lastSpinTarget) > 5) {
+            leftshooterPID.setTarget(spinTarget);
+            rightshooterPID.setTarget(spinTarget);
+            lastSpinTarget = spinTarget;
         }
+        readyToShoot = gamepad2.a && Math.abs(targetVelo - shooteravg) < 50;
 
-        if (Math.abs(tuning.targetvelo-shooteravg)<150){
-            readyToShoot = true;
-        } else {
-            readyToShoot = false;
+        boolean up = gamepad2.dpad_up;
+        if (up && !prevUp) hoodTrim = clamp(hoodTrim + 0.02, -0.15, 0.15);
+        prevUp = up;
+        boolean down = gamepad2.dpad_down;
+        if (down && !prevDown) hoodTrim = clamp(hoodTrim - 0.02, -0.15, 0.15);
+        prevDown = down;
+
+        if (tagsVisible) {
+            targetHoodPos = clamp(getHoodPosFromDistance(avgDistance) + hoodTrim, 0, 0.7);
         }
+        hoodangle.setPosition(targetHoodPos);
 
         if (gamepad2.right_trigger>0.1) {
             if (readyToShoot){
@@ -252,11 +270,11 @@ public class coords_auto extends OpMode {
                 transfer.setPower(gamepad2.right_trigger);
             } else {
                 intake.setPower(gamepad2.right_trigger);
-                transfer.setPower(-0.2);
+                transfer.setPower(-0.3);
             }
         } else if (gamepad2.left_trigger>0.1){
             intake.setPower(gamepad2.left_trigger);
-            transfer.setPower(-0.2);
+            transfer.setPower(-0.3);
         } else if (gamepad2.y){
             intake.setPower(-1);
             transfer.setPower(-1);
@@ -395,6 +413,10 @@ public class coords_auto extends OpMode {
 
         telemetry.addData("right flywheel spin", rightshooterPID.velocity());
         telemetry.addData("left flywheel spin", leftshooterPID.velocity());
+        telemetry.addData("Avg Distance", avgDistance);
+        telemetry.addData("Target Velo", targetVelo);
+        telemetry.addData("Hood servo pos", targetHoodPos);
+        telemetry.addData("Ready to shoot", readyToShoot);
 
 
         telemetry.addData("intake power", intake.getPower());
@@ -420,7 +442,6 @@ public class coords_auto extends OpMode {
         //updateLimelight();
         leftshooterPID.update();
         rightshooterPID.update();
-        updateLimelight();
         telemetry.update();
     }
 
@@ -519,7 +540,7 @@ public class coords_auto extends OpMode {
     private void updateLimelight() {
         if (limelight3A == null) return;
 
-        limelight3A.updateRobotOrientation(getAngle());
+        limelight3A.updateRobotOrientation(pinpoint.getHeading(AngleUnit.DEGREES));
         llResult = limelight3A.getLatestResult();
 
         if (llResult != null && llResult.isValid()) {
@@ -543,7 +564,7 @@ public class coords_auto extends OpMode {
 
             int count = seenTagIds.size();
 
-            if (count == 4) {
+            if (count >= 1) {
                 detectedTagCount = count;
                 avgTx = sumTx / count;
                 avgTy = sumTy / count;
@@ -588,7 +609,7 @@ public class coords_auto extends OpMode {
     public double getVelocityFromDistance(double d){
         // Quadratic fit from bench testing: spin the flywheels to this speed
         // and the balls land in the CELL from distance d (inches).
-        return 540.77603 + 0.754666 * d + 0.0565717 * d * d;
+        return 550.77603 + 0.754666 * d + 0.04 * d * d;
     }
 
     public double getHoodPosFromDistance(double d){
