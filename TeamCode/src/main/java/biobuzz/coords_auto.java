@@ -139,7 +139,7 @@ public class coords_auto extends OpMode {
     boolean readyToShoot;
     double shooteravg;
     double hood_position;
-    boolean autohood;
+    boolean autohood = true;
     boolean prepshoot;
 
     double targetVelo = 0;
@@ -302,7 +302,7 @@ public class coords_auto extends OpMode {
             intake.setPower(0);
             transfer.setPower(0);
         }
-
+/*
         if (gamepad2.x && !but2Xcheck) {
             button2X += 1;
             but2Xcheck = true;
@@ -319,6 +319,7 @@ public class coords_auto extends OpMode {
                 autohood = true;
             }
         }
+ */
 
 
         //use x to switch between the two shooting angles for hood
@@ -620,8 +621,11 @@ public class coords_auto extends OpMode {
     }
 
     public double getVelocityFromDistance(double d){
-
-        return 612.919 - 0.138411 * d + 0.04 * d * d;
+        if (d<=50) {
+            return 612.919 - 0.138411 * d + 0.04 * d * d;
+        } else {
+            return (d/4)+695;
+        }
         //return 444.64617*Math.pow(d, 0.100664);
     }
 
