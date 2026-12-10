@@ -21,7 +21,7 @@ public class tuning {
 
     public static double startrotoffset = 0;
 
-    public static double hoodangle = 0.4;
+    public static double hoodangle = 0.7;
 
 
 }

@@ -36,9 +36,9 @@ import java.util.Set;
 import biobuzz.subsystems.CRservoPID;
 import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
-
+/*
 @Autonomous
-public class OneTipParkRed extends LinearOpMode {
+public class Case1 extends LinearOpMode {
     private Follower follower;
     private final PoseFactory p = PoseFactory.degrees();
 
@@ -141,9 +141,8 @@ public class OneTipParkRed extends LinearOpMode {
         return line(HiveTip2, park).linear(HiveTip2, park);
     }
 
-    /**
-     * Base Ivy Command implementation with sensible defaults.
-     */
+
+    //Base Ivy Command implementation with sensible defaults.
     private abstract static class BaseCommand implements Command {
         @Override public Set<Object> requirements() { return Collections.emptySet(); }
         @Override public int priority() { return 0; }
@@ -156,7 +155,7 @@ public class OneTipParkRed extends LinearOpMode {
         @Override public void end(EndCondition endCondition) {}
     }
 
-    /** Turret yaw in degrees, continuous (unwrapped) from the analog encoder. */
+    // Turret yaw in degrees, continuous (unwrapped) from the analog encoder.
     private double turretAngle() {
         double angles = hoodEncoder.getVoltage() / 3.3 * 360;
         double deltaAngle = angles - lastAngles2;
@@ -326,11 +325,11 @@ public class OneTipParkRed extends LinearOpMode {
         };
     }
 
-    /**
-     * Spin up the flywheels and set the hood servo position from the Limelight
-     * distance, then wait until the flywheels are within tolerance.
-     * Falls back to the preset velocity/hood position when no tag is visible.
-     */
+
+     // Spin up the flywheels and set the hood servo position from the Limelight
+     // distance, then wait until the flywheels are within tolerance.
+     // Falls back to the preset velocity/hood position when no tag is visible.
+
     private Command spinUpShooter(double fallbackRPM) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
@@ -364,9 +363,9 @@ public class OneTipParkRed extends LinearOpMode {
         };
     }
 
-    /**
-     * Command to run intake and transfer to feed elements into the shooter for a specified duration.
-     */
+
+     //Command to run intake and transfer to feed elements into the shooter for a specified duration.
+
     private Command shootElements(double durationSeconds) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
@@ -399,7 +398,7 @@ public class OneTipParkRed extends LinearOpMode {
         };
     }
 
-    /** Set Pedro's max drive power for the paths that follow. */
+    // Set Pedro's max drive power for the paths that follow.
     private Command setMaxPower(double power) {
         return new BaseCommand() {
             @Override
@@ -409,12 +408,12 @@ public class OneTipParkRed extends LinearOpMode {
         };
     }
 
-    /**
-     * Intake that runs until it is cancelled. Used inside a deadline() group
-     * with a path: it starts when the path starts, and its end() stops the
-     * motors when the path finishes. done() must return false — the base
-     * class returns true, which would end the intake on the first tick.
-     */
+//
+//      Intake that runs until it is cancelled. Used inside a deadline() group
+//      with a path: it starts when the path starts, and its end() stops the
+//      motors when the path finishes. done() must return false — the base
+//      class returns true, which would end the intake on the first tick.
+//
     Command intakeElements() {
         return new BaseCommand() {
             @Override
@@ -436,9 +435,7 @@ public class OneTipParkRed extends LinearOpMode {
         };
     }
 
-    /**
-     * Command to stop shooter flywheels and intake/transfer.
-     */
+    // Command to stop shooter flywheels and intake/transfer.
     private Command stopShooter() {
         return new BaseCommand() {
             @Override
@@ -599,3 +596,5 @@ public class OneTipParkRed extends LinearOpMode {
         }
     }
 }
+ */
+

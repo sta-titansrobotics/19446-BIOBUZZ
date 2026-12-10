@@ -30,8 +30,6 @@ import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
-
 
 import java.util.HashSet;
 import java.util.List;
@@ -267,7 +265,7 @@ public class coords_auto extends OpMode {
         if (tagsVisible) {
             targetHoodPos = clamp(getHoodPosFromDistance(avgDistance) + hoodTrim, 0, 0.7);
         }
-        hoodangle.setPosition(clamp(targetHoodPos / 0.7, 0, 1));
+        hoodangle.setPosition(targetHoodPos);
 
         //old shooterlogic
         /*
@@ -432,6 +430,7 @@ public class coords_auto extends OpMode {
         telemetry.addData("BR Power", BR.getPower());
         telemetry.addData("BL Power", BL.getPower());
 
+
         telemetry.addData("right flywheel spin", rightshooterPID.velocity());
         telemetry.addData("left flywheel spin", leftshooterPID.velocity());
         telemetry.addData("Avg Distance", avgDistance);
@@ -452,6 +451,7 @@ public class coords_auto extends OpMode {
         telemetry.addLine("");
 
         telemetry.addData("encoder", hood_position);
+
 
 
         //telemetry.addData("", );
@@ -494,10 +494,7 @@ public class coords_auto extends OpMode {
 
     /** We do not use this because everything should automatically disable **/
     @Override
-    public void stop() {
-        if (leftshooterPID != null) leftshooterPID.stop();
-        if (rightshooterPID != null) rightshooterPID.stop();
-    }
+    public void stop() {}
 
     private double hoodangle() {
         double angles = hoodvolt.getVoltage()/3.3*360;
@@ -624,11 +621,14 @@ public class coords_auto extends OpMode {
 
     public double getVelocityFromDistance(double d){
 
-        return 420.30763 + 13.72828 * d - 0.24525 * d * d + 0.00144357 * d * d * d;
+        return 612.919 - 0.138411 * d + 0.04 * d * d;
+        //return 444.64617*Math.pow(d, 0.100664);
     }
 
     public double getHoodPosFromDistance(double d){
 
-        return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7);
+        return clamp(0.304788 + 0.00965501 * d + -0.0000258613 * d * d, 0, 0.7);
     }
+
+
 }
