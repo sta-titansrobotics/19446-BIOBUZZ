@@ -453,7 +453,6 @@ public class coords_auto extends OpMode {
         telemetry.addData("encoder", hood_position);
 
 
-
         //telemetry.addData("", );
 
         //-----------------apriltagsssssssss------------------------------------
