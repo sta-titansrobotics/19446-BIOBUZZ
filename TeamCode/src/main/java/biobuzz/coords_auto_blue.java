@@ -424,7 +424,10 @@ public class coords_auto_blue extends OpMode {
 
     /** We do not use this because everything should automatically disable **/
     @Override
-    public void stop() {}
+    public void stop() {
+        if (leftshooterPID != null) leftshooterPID.stop();
+        if (rightshooterPID != null) rightshooterPID.stop();
+    }
 
     private double hoodangle() {
         AnalogInput hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");

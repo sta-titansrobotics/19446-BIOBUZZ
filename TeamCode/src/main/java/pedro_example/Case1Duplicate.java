@@ -1,15 +1,13 @@
 package pedro_example;
 
-import static com.pedropathing.api.Paths.curve;
 import static com.pedropathing.api.Paths.line;
 import static com.pedropathing.ivy.Scheduler.schedule;
+import static com.pedropathing.ivy.commands.Commands.conditional;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
 import static com.pedropathing.ivy.groups.Groups.deadline;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
-import static com.pedropathing.ivy.commands.Commands.conditional;
 
-import com.pedropathing.api.Paths;
 import com.pedropathing.api.PoseFactory;
 import com.pedropathing.follower.Follower;
 import com.pedropathing.ivy.Command;
@@ -28,7 +26,6 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.AnalogInput;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import java.util.Collections;
@@ -40,7 +37,7 @@ import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
 
 @Autonomous
-public class OneTipParkRed extends LinearOpMode {
+public class Case1Duplicate extends LinearOpMode {
     private Follower follower;
     private final PoseFactory p = PoseFactory.degrees();
 
@@ -80,9 +77,9 @@ public class OneTipParkRed extends LinearOpMode {
 
 
     // Poses
-    private final Pose startPose = p.of(58.9089, 9.2764, 180);
+    private final Pose startPose = p.of(8.1, 13.93, -90);
+    private final Pose intakePose = p.of(8.1, 7.72, -90);
     private final Pose HiveTip2 = p.of(60, 130, 0);
-    private final Pose intakePose = p.of(11, 9.2764, 180);
 
     private final Pose controlPose = p.of(30.19, 22.08, -180);
 
@@ -181,11 +178,6 @@ public class OneTipParkRed extends LinearOpMode {
             avgDistance = 0;
             distance = 0;
         }
-    }
-
-    public double getDistanceFromTag(double ta) {
-        // Power regression of distance vs. target area from observed values.
-        return 157.6 * Math.pow(ta, -0.584);
     }
 
     private Command recordTyBefore() {
@@ -324,6 +316,21 @@ public class OneTipParkRed extends LinearOpMode {
                 transfer.setPower(0.0);
             }
         };
+    }
+
+    public double getDistanceFromTag(double ta){
+
+        return 15.35684 * Math.pow(ta, -1.0311);
+    }
+
+    public double getVelocityFromDistance(double d){
+
+        return 620.919 - 0.138411 * d + 0.025 * d * d;
+    }
+
+    public double getHoodPosFromDistance(double d){
+
+        return clamp(0.234788 + 0.00965501 * d + -0.000005 * d * d, 0, 0.7);
     }
 
 
