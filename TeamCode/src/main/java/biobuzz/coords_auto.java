@@ -628,6 +628,4 @@ public class coords_auto extends OpMode {
 
         return clamp(0.304788 + 0.00965501 * d + -0.0000258613 * d * d, 0, 0.7);
     }
-
-
 }
