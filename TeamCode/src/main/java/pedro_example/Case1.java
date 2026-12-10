@@ -1,6 +1,5 @@
 package pedro_example;
 
-import static com.pedropathing.api.Paths.curve;
 import static com.pedropathing.api.Paths.line;
 import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
@@ -27,6 +26,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.AnalogInput;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import java.util.Collections;
@@ -38,7 +38,7 @@ import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
 
 @Autonomous
-public class Case1 extends LinearOpMode {
+public class OneTipParkRed extends LinearOpMode {
     private Follower follower;
     private final PoseFactory p = PoseFactory.degrees();
 
@@ -48,9 +48,25 @@ public class Case1 extends LinearOpMode {
     private VelocityPID leftshooterPID;
     private VelocityPID rightshooterPID;
     private Limelight3A limelight3A;
+    private Servo hoodServo;
 
-    // Target velocity setting for flywheel
-    private static final double TARGET_SHOOT_VELOCITY = 750;
+    // Fallback flywheel velocity (ticks/s) when no tag is visible, and the
+    // hood servo position used in that case (0 = straight, 0.7 = max bend).
+    private static final double TARGET_SHOOT_VELOCITY = 740;
+    private static final double FALLBACK_HOOD_POS = 0.35;
+    private static final double VELOCITY_TOLERANCE = 50;
+    private static final double SPINUP_TIMEOUT_SECONDS = 3.0; // safeguard; replace with slowest measured spin-up + margin
+    private double lastSpinTarget = -1000;
+    private double spinTargetRPM = TARGET_SHOOT_VELOCITY;
+    private double spinHoodPos = FALLBACK_HOOD_POS;
+    private boolean spinTimedOut = false;
+
+    // Autonomous drive speeds (Pedro max motor power, 0-1). Garden intake
+    // runs slow so the robot creeps through the elements instead of ramming
+    // them; restore normal speed before the return/park paths.
+    private static final double NORMAL_MAX_POWER = 1.0;
+    private static final double GARDEN_INTAKE_MAX_POWER = 0.5;
+    private static final long GARDEN_DWELL_MS = 500;
 
     // Limelight
     private double avgTx = 0;
@@ -60,6 +76,7 @@ public class Case1 extends LinearOpMode {
     private int detectedTagCount = 0;
     private double tyBefore = 0;
     private boolean hiveTipped = false;
+    private static final double TIP_TY_DROP = 5.0; // degrees — MEASURE THIS on the bench
     private static final int[] TARGET_TAG_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
 
     // Turret (same hardware as TeleOp: the two hood CR servos + the encoder)
@@ -75,7 +92,7 @@ public class Case1 extends LinearOpMode {
     private static final double TURRET_MIN_ANGLE = -170; // degrees from the init position
     private static final double TURRET_MAX_ANGLE = 170;
     private static final double AIM_TIMEOUT_SECONDS = 2.0; // give up aiming after this
-
+    private static final double TURRET_TX_SIGN = 1.0; // Dec 8 bench: -1 turned the wrong way
 
     // Poses
     private final Pose startPose = p.of(58.9089, 9.2764, 180);
@@ -84,6 +101,11 @@ public class Case1 extends LinearOpMode {
 
     private final Pose controlPose = p.of(30.19, 22.08, -180);
 
+    // Detour around the west side of the HIVE (the HIVE spans x 47-97,
+    // y 52-92 — a straight line from the start pose to HiveTip2 at x ~60
+    // would drive straight through its support post).
+    private final Pose westPoint1 = p.of(25, 22, 180);
+    private final Pose westPoint2 = p.of(25, 110, 0);
 
     private final Pose park = p.of(13, 96, -180);
 
@@ -104,7 +126,15 @@ public class Case1 extends LinearOpMode {
     }
 
     private Path path5() {
-        return line(startPose, HiveTip2).linear(startPose, HiveTip2);
+        return line(startPose, westPoint1).linear(startPose, westPoint1);
+    }
+
+    private Path path5b() {
+        return line(westPoint1, westPoint2).linear(westPoint1, westPoint2);
+    }
+
+    private Path path5c() {
+        return line(westPoint2, HiveTip2).linear(westPoint2, HiveTip2);
     }
 
     private Path path6() {
@@ -126,7 +156,8 @@ public class Case1 extends LinearOpMode {
         @Override public void end(EndCondition endCondition) {}
     }
 
-    private double hoodangle() {
+    /** Turret yaw in degrees, continuous (unwrapped) from the analog encoder. */
+    private double turretAngle() {
         double angles = hoodEncoder.getVoltage() / 3.3 * 360;
         double deltaAngle = angles - lastAngles2;
         if (deltaAngle < -180) deltaAngle += 360;
@@ -140,6 +171,49 @@ public class Case1 extends LinearOpMode {
         return Math.min(Math.max(value, min), max);
     }
 
+    private void setHoodServoPos(double physicalPos) {
+        // hoodServo uses scaleRange(0, 0.7), so setPosition takes 0-1 input
+        // while getHoodPosFromDistance returns physical servo position 0.0-0.7.
+        hoodServo.setPosition(clamp(physicalPos / 0.7, 0, 1));
+    }
+
+    private void applyShooterTargets(double fallbackRPM, boolean force) {
+        boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
+        double newTarget = tagsVisible ? getVelocityFromDistance(avgDistance) : fallbackRPM;
+        spinHoodPos = tagsVisible ? getHoodPosFromDistance(avgDistance) : FALLBACK_HOOD_POS;
+        setHoodServoPos(spinHoodPos);
+
+        // VelocityPID.setTarget() resets I/D terms, so only re-send on a real change.
+        if (force || Math.abs(newTarget - lastSpinTarget) > 5) {
+            leftshooterPID.setTarget(newTarget);
+            rightshooterPID.setTarget(newTarget);
+            lastSpinTarget = newTarget;
+        }
+        spinTargetRPM = newTarget;
+    }
+
+    public double getDistanceFromTag(double ta) {
+        return 15.35684 * Math.pow(ta, -1.0311);
+    }
+
+    public double getVelocityFromDistance(double d) {
+        double quad = 612 - 0.13 * d + 0.04 * d * d;
+        double cubic = 456.30763 + 13.72828 * d - 0.24525 * d * d + 0.00144357 * d * d * d;
+
+        if (d <= 50) {
+            return quad;
+        }
+        if (d >= 84) {
+            return cubic;
+        }
+
+        double u = d - 50;
+        return 705.5 + 3.87 * u - 0.2428041367 * u * u + 0.0045341554 * u * u * u;
+    }
+
+    public double getHoodPosFromDistance(double d) {
+        return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7);
+    }
 
     private void updateLimelight() {
         if (limelight3A == null) return;
@@ -181,11 +255,6 @@ public class Case1 extends LinearOpMode {
         }
     }
 
-    public double getDistanceFromTag(double ta) {
-        // Power regression of distance vs. target area from observed values.
-        return 157.6 * Math.pow(ta, -0.584);
-    }
-
     private Command recordTyBefore() {
         return new BaseCommand() {
             @Override public void start() {
@@ -198,8 +267,13 @@ public class Case1 extends LinearOpMode {
     private Command checkTip() {
         return new BaseCommand() {
             @Override public void start() {
-                // No tags visible -> default to "not tipped" so it shoots again.
-                hiveTipped = detectedTagCount == 0;
+                // The HIVE rotates ~30 deg when it tips, so the tags' ty
+                // drops. Compare against the pre-volley ty recorded by
+                // recordTyBefore(). No tags visible -> no measurement, so
+                // default to "not tipped" and shoot volley 2. A lost tag
+                // is NOT a tip.
+                hiveTipped = detectedTagCount > 0
+                        && (tyBefore - avgTy) > TIP_TY_DROP;
             }
             @Override public boolean done() { return true; }
         };
@@ -213,15 +287,21 @@ public class Case1 extends LinearOpMode {
             public void start() {
                 timer.reset();
                 // Tag's absolute angle = current turret angle + tx.
-                double target = clamp(hoodangle() + (-1 * avgTx), TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
+                // TURRET_TX_SIGN flips the aim if the turret turns away.
+                double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
                 lefthoodPID.setTarget(target);
                 righthoodPID.setTarget(target);
             }
 
             @Override public void execute() {
                 if (detectedTagCount > 0) {
-                    lefthoodPID.update(hoodangle());
-                    righthoodPID.update(hoodangle());
+                    if (Math.abs(avgTx) > TURRET_DEADBAND_DEG) {
+                        double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
+                        lefthoodPID.setTarget(target);
+                        righthoodPID.setTarget(target);
+                    }
+                    lefthoodPID.update(turretAngle());
+                    righthoodPID.update(turretAngle());
                 } else {
                     lefthoodPID.stop();
                     righthoodPID.stop();
@@ -246,26 +326,40 @@ public class Case1 extends LinearOpMode {
         };
     }
 
-
     /**
-     * Command to spin up the shooter flywheel to target velocity and wait until within tolerance.
+     * Spin up the flywheels and set the hood servo position from the Limelight
+     * distance, then wait until the flywheels are within tolerance.
+     * Falls back to the preset velocity/hood position when no tag is visible.
      */
     private Command spinUpShooter(double fallbackRPM) {
         return new BaseCommand() {
-            private double targetRPM;
+            private final ElapsedTime timer = new ElapsedTime();
 
             @Override
             public void start() {
-                targetRPM = fallbackRPM;
+                timer.reset();
+                spinTimedOut = false;
+                applyShooterTargets(fallbackRPM, true);
+            }
 
-                leftshooterPID.setTarget(targetRPM);
-                rightshooterPID.setTarget(targetRPM);
+            @Override
+            public void execute() {
+                // Refresh distance-based velocity/hood while spinning up, but
+                // applyShooterTargets only re-sends PID targets on >5 ticks/s change.
+                applyShooterTargets(fallbackRPM, false);
             }
 
             @Override
             public boolean done() {
                 double avgVelo = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
-                return Math.abs(targetRPM - avgVelo) < 50;
+                if (Math.abs(spinTargetRPM - avgVelo) < VELOCITY_TOLERANCE) {
+                    return true;
+                }
+                if (timer.seconds() > SPINUP_TIMEOUT_SECONDS) {
+                    spinTimedOut = true;
+                    return true;
+                }
+                return false;
             }
         };
     }
@@ -285,6 +379,14 @@ public class Case1 extends LinearOpMode {
             }
 
             @Override
+            public void execute() {
+                double avgVelo = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
+                boolean atSpeed = Math.abs(spinTargetRPM - avgVelo) < VELOCITY_TOLERANCE;
+                intake.setPower(0.6);
+                transfer.setPower(atSpeed ? 0.4 : -0.3);
+            }
+
+            @Override
             public boolean done() {
                 return timer.seconds() >= durationSeconds;
             }
@@ -293,6 +395,16 @@ public class Case1 extends LinearOpMode {
             public void end(EndCondition endCondition) {
                 intake.setPower(0.0);
                 transfer.setPower(0.0);
+            }
+        };
+    }
+
+    /** Set Pedro's max drive power for the paths that follow. */
+    private Command setMaxPower(double power) {
+        return new BaseCommand() {
+            @Override
+            public void start() {
+                follower.setMaxPower(power);
             }
         };
     }
@@ -324,8 +436,6 @@ public class Case1 extends LinearOpMode {
         };
     }
 
-
-
     /**
      * Command to stop shooter flywheels and intake/transfer.
      */
@@ -335,6 +445,7 @@ public class Case1 extends LinearOpMode {
             public void start() {
                 leftshooterPID.stop();
                 rightshooterPID.stop();
+                lastSpinTarget = 0;
                 intake.setPower(0.0);
                 transfer.setPower(0.0);
             }
@@ -354,22 +465,32 @@ public class Case1 extends LinearOpMode {
                 spinUpShooter(TARGET_SHOOT_VELOCITY),
                 shootElements(5.0),
 
+                // Let the HIVE tip and settle, and the Limelight get a fresh
+                // reading, before the tip check.
                 waitMs(1000),
 
                 checkTip(),
 
                 stopShooter(),
-                // 4. Drive path1 while intaking: the path is the deadline, so the
-                // intake runs for exactly as long as the drive takes, then stops.
+                // Garden intake: slow the drive before path1, intake while
+                // creeping to intakePose, dwell briefly with the intake on,
+                // then restore normal speed for the return path.
+                setMaxPower(GARDEN_INTAKE_MAX_POWER),
                 deadline(follow(follower, path1()), intakeElements()),
+                deadline(waitMs(GARDEN_DWELL_MS), intakeElements()),
+                setMaxPower(NORMAL_MAX_POWER),
 
                 follow(follower, path2()),
 
                 conditional(
                         () -> hiveTipped,
-                        sequential(                          // true: it tipped, skip volley 2
+                        sequential(                          // true: it tipped, shoot the other side
                                 follow(follower, path5()),
+                                follow(follower, path5b()),
+                                follow(follower, path5c()),
 
+                                // Re-aim from the new spot: the turret is still
+                                // pointing at the old shooting direction.
                                 aimTurret(),
                                 spinUpShooter(TARGET_SHOOT_VELOCITY),
                                 shootElements(5.0),
@@ -402,11 +523,16 @@ public class Case1 extends LinearOpMode {
         // Mechanisms initialization
         intake = hardwareMap.get(DcMotorEx.class, "intake");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
+        hoodServo = hardwareMap.get(Servo.class, "hoodangle");
+        hoodServo.scaleRange(0, 0.7);
+        setHoodServoPos(FALLBACK_HOOD_POS);
 
         // Turret
         lefthood = hardwareMap.get(CRServo.class, "lefthood");
         righthood = hardwareMap.get(CRServo.class, "righthood");
         hoodEncoder = hardwareMap.get(AnalogInput.class, "encoder");
+        // The constructor sets the servo direction to FORWARD (same as TeleOp),
+        // overriding any setDirection done before it.
         lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD,
                 tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
         righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD,
@@ -421,6 +547,9 @@ public class Case1 extends LinearOpMode {
 
         intake.setDirection(DcMotorEx.Direction.REVERSE);
 
+        // Flywheel directions match TeleOp (left FORWARD, right REVERSE) —
+        // this file previously had them flipped, which would spin the
+        // flywheels backward in auto.
         leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD,
                 tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin, tuning.voltagecomp);
         rightshooterPID = new VelocityPID(hardwareMap, "rightshoot", DcMotorEx.Direction.REVERSE,
@@ -453,9 +582,13 @@ public class Case1 extends LinearOpMode {
             telemetry.addData("Avg TX", "%.2f", avgTx);
             telemetry.addData("Avg TY", "%.2f", avgTy);
             telemetry.addData("Avg Distance", "%.1f", avgDistance);
+            telemetry.addData("Target Velo", "%.0f", spinTargetRPM);
+            telemetry.addData("Hood servo pos", "%.3f", spinHoodPos);
+            telemetry.addData("Hood send", "%.3f", clamp(spinHoodPos / 0.7, 0, 1));
+            telemetry.addData("Spin timed out", spinTimedOut);
             telemetry.addData("TY before", "%.2f", tyBefore);
             telemetry.addData("HIVE tipped", hiveTipped);
-            telemetry.addData("Turret angle", "%.1f", hoodangle());
+            telemetry.addData("Turret angle", "%.1f", turretAngle());
 
             if (follower.currentPath() != null) {
                 telemetry.addData("Current path distance remaining", follower.distanceToEndpoint());
