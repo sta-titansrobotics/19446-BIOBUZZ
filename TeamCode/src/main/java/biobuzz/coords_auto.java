@@ -432,7 +432,6 @@ public class coords_auto extends OpMode {
         telemetry.addData("BR Power", BR.getPower());
         telemetry.addData("BL Power", BL.getPower());
 
-
         telemetry.addData("right flywheel spin", rightshooterPID.velocity());
         telemetry.addData("left flywheel spin", leftshooterPID.velocity());
         telemetry.addData("Avg Distance", avgDistance);
