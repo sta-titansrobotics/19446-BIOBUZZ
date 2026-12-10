@@ -365,8 +365,13 @@ public class coords_auto extends OpMode {
                 // Manual Control
                 lefthoodPID.stop();
                 righthoodPID.stop();
-                lefthood.setPower(gamepad2.left_stick_x);
-                righthood.setPower(gamepad2.left_stick_x);
+                if (gamepad2.b){
+                    lefthood.setPower(gamepad2.left_stick_x/2);
+                    righthood.setPower(gamepad2.left_stick_x/2);
+                } else {
+                    lefthood.setPower(gamepad2.left_stick_x);
+                    righthood.setPower(gamepad2.left_stick_x);
+                }
             }
         } else {
             lefthoodPID.stop();
@@ -406,10 +411,10 @@ public class coords_auto extends OpMode {
 
 
         //CHANGE ROTATION TO BE CONTROLLED BY GAMEPAD 2
-        if (gamepad1.right_trigger>0.1)
+        if (gamepad1.right_trigger>0.1) {
             rot *= 0.5;
-        if (gamepad1.right_trigger>0.1)
             mag *= 0.5;
+        }
 
 
         if (gamepad1.left_stick_y != 0 || gamepad1.right_stick_x != 0 || gamepad1.left_stick_x != 0 || rot != 0) {
