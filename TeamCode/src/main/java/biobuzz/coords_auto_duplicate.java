@@ -30,6 +30,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+
 
 import java.util.HashSet;
 import java.util.List;
@@ -151,15 +153,6 @@ public class coords_auto_duplicate extends OpMode {
     boolean turretTargetSet = false;
     double turretTargetDeg = 0;
 
-    // Odometry
-    double target1X = 57.8;
-    double target1Y = 55.53;
-    double target2X = 57.8;
-    double target2Y = 83.84;
-
-
-
-
     private GoBildaPinpointDriver pinpoint;
 
     FtcDashboard dashboard;
@@ -191,6 +184,9 @@ public class coords_auto_duplicate extends OpMode {
         limelight3A.start();
 
         hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
+        lastAngles2 = hoodvolt.getVoltage() / 3.3 * 360;
+        angle2 = lastAngles2;
+        hood_start = angle2;
 
         //---------CHANGE---------------
         /*
@@ -231,7 +227,6 @@ public class coords_auto_duplicate extends OpMode {
         lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
         righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
 
-
         //initAprilTag();
         dashboard = FtcDashboard.getInstance();
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
@@ -247,8 +242,8 @@ public class coords_auto_duplicate extends OpMode {
         updateLimelight();
         Pose2D pose = pinpoint.getPosition();
 
-        shooteravg = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
-        hood_position = hoodangle() - hood_start;
+        shooteravg = (leftshooterPID.velocity()+rightshooterPID.velocity())/2;
+        hood_position = hoodangle()+160;
 
         boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
 
@@ -271,7 +266,24 @@ public class coords_auto_duplicate extends OpMode {
         if (tagsVisible) {
             targetHoodPos = clamp(getHoodPosFromDistance(avgDistance) + hoodTrim, 0, 0.7);
         }
-        hoodangle.setPosition(targetHoodPos);
+        hoodangle.setPosition(clamp(targetHoodPos / 0.7, 0, 1));
+
+        //old shooterlogic
+        /*
+        if (gamepad2.a){
+            rightshooterPID.setTarget(tuning.targetvelo);
+            leftshooterPID.setTarget(tuning.targetvelo);
+        } else {
+            rightshooterPID.setTarget(0);
+            leftshooterPID.setTarget(0);
+        }
+
+        if (Math.abs(tuning.targetvelo-shooteravg)<150){
+            readyToShoot = true;
+        } else {
+            readyToShoot = false;
+        }
+         */
 
         if (gamepad2.right_trigger>0.1) {
             if (readyToShoot){
@@ -279,11 +291,11 @@ public class coords_auto_duplicate extends OpMode {
                 transfer.setPower(gamepad2.right_trigger);
             } else {
                 intake.setPower(gamepad2.right_trigger);
-                transfer.setPower(-0.3);
+                transfer.setPower(-0.5);
             }
         } else if (gamepad2.left_trigger>0.1){
             intake.setPower(gamepad2.left_trigger);
-            transfer.setPower(-0.3);
+            transfer.setPower(-0.5);
         } else if (gamepad2.y){
             intake.setPower(-1);
             transfer.setPower(-1);
@@ -320,11 +332,11 @@ public class coords_auto_duplicate extends OpMode {
         //righthood.setPower(gamepad2.left_stick_x);
 
         if (gamepad2.right_bumper){
-            leftExt.setPower(0.5);
-            rightExt.setPower(0.5);
+            leftExt.setPower(1);
+            rightExt.setPower(1);
         } else if (gamepad2.left_bumper){
-            leftExt.setPower(-0.5);
-            rightExt.setPower(-0.5);
+            leftExt.setPower(-1);
+            rightExt.setPower(-1);
         } else {
             leftExt.setPower(0);
             rightExt.setPower(0);
@@ -384,10 +396,12 @@ public class coords_auto_duplicate extends OpMode {
         if (gamepad1.left_trigger>0.8&&gamepad1.right_trigger>0.8)
             imureset = fieldangle();
 
-        rot = gamepad1.right_stick_x;
+        double lx = deadband(gamepad1.left_stick_x, 0.08);
+        double ly = deadband(gamepad1.left_stick_y, 0.08);
+        rot = deadband(gamepad1.right_stick_x, 0.08);
 
-        dir = Math.atan2(-gamepad1.left_stick_y, gamepad1.left_stick_x) - offset;
-        mag = Math.sqrt(Math.pow(gamepad1.left_stick_x, 2) + Math.pow(gamepad1.left_stick_y, 2));
+        dir = Math.atan2(-ly, lx) - offset;
+        mag = Math.sqrt(lx * lx + ly * ly);
         mag *= sqrt2;
         if (mag > sqrt2)
             mag = sqrt2;
@@ -400,7 +414,7 @@ public class coords_auto_duplicate extends OpMode {
             mag *= 0.5;
 
 
-        if (gamepad1.left_stick_y != 0 || gamepad1.right_stick_x != 0 || gamepad1.left_stick_x != 0 || rot != 0) {
+        if (mag > 0.01 || rot != 0) {
             FR.setPower((Math.sin(dir - (pi / 4)) * mag) - rot);
             FL.setPower((Math.sin(dir + (pi / 4)) * mag) + rot);
             BR.setPower((Math.sin(dir + (pi / 4)) * mag) - rot);
@@ -418,7 +432,6 @@ public class coords_auto_duplicate extends OpMode {
         telemetry.addData("FL Power", FL.getPower());
         telemetry.addData("BR Power", BR.getPower());
         telemetry.addData("BL Power", BL.getPower());
-
 
         telemetry.addData("right flywheel spin", rightshooterPID.velocity());
         telemetry.addData("left flywheel spin", leftshooterPID.velocity());
@@ -440,7 +453,6 @@ public class coords_auto_duplicate extends OpMode {
         telemetry.addLine("");
 
         telemetry.addData("encoder", hood_position);
-
 
 
         //telemetry.addData("", );
@@ -471,12 +483,6 @@ public class coords_auto_duplicate extends OpMode {
                 telemetry.addLine("2");
             }
         }
-
-
-
-        hood_start = hoodangle();
-        telemetry.addData("encoder", hoodangle());
-        telemetry.update();
     }
 
     /** This method is called once at the start of the OpMode.
@@ -544,6 +550,10 @@ public class coords_auto_duplicate extends OpMode {
     }
     public double clamp(double value, double min, double max) {
         return Math.min(Math.max(value, min), max);
+    }
+
+    private double deadband(double v, double d) {
+        return Math.abs(v) < d ? 0 : v;
     }
 
 
@@ -619,13 +629,11 @@ public class coords_auto_duplicate extends OpMode {
 
     public double getVelocityFromDistance(double d){
 
-        return 620.919 - 0.138411 * d + 0.025 * d * d;
+        return 456.30763 + 13.72828 * d - 0.24525 * d * d + 0.00144357 * d * d * d;
     }
 
     public double getHoodPosFromDistance(double d){
 
-        return clamp(0.234788 + 0.00965501 * d + -0.000005 * d * d, 0, 0.7);
+        return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7);
     }
-
-
 }

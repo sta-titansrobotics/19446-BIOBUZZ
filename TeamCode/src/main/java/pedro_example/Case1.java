@@ -36,7 +36,7 @@ import java.util.Set;
 import biobuzz.subsystems.CRservoPID;
 import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
-/*
+
 @Autonomous
 public class Case1 extends LinearOpMode {
     private Follower follower;
@@ -45,6 +45,8 @@ public class Case1 extends LinearOpMode {
     // Subsystems & Hardware
     private DcMotorEx intake;
     private DcMotorEx transfer;
+    private CRServo leftExt;
+    private CRServo rightExt;
     private VelocityPID leftshooterPID;
     private VelocityPID rightshooterPID;
     private Limelight3A limelight3A;
@@ -61,12 +63,20 @@ public class Case1 extends LinearOpMode {
     private double spinHoodPos = FALLBACK_HOOD_POS;
     private boolean spinTimedOut = false;
 
-    // Autonomous drive speeds (Pedro max motor power, 0-1). Garden intake
-    // runs slow so the robot creeps through the elements instead of ramming
-    // them; restore normal speed before the return/park paths.
-    private static final double NORMAL_MAX_POWER = 1.0;
-    private static final double GARDEN_INTAKE_MAX_POWER = 0.5;
+    // Garden intake speed limit. Pedro 3's Follower has no setMaxPower(), so
+    // gardenIntakeDrive() steps a hold target along path1 at this speed.
+    // Tune: lower to 12 if it rams/knocks elements away; raise to 20 if auto time is tight.
+    private static final double GARDEN_SPEED_IN_PER_SEC = 16.0;
+    private static final double GARDEN_TIMEOUT_SECONDS = 6.0;
     private static final long GARDEN_DWELL_MS = 500;
+
+    // Ramp extension CR servos (same hardware as TeleOp: intake1/intake2).
+    // CR servos have no position feedback here, so extend/retract are timed.
+    // Measure full travel on the bench and set these times to reach the stops
+    // without stalling hard against them.
+    private static final double RAMP_POWER = 1.0;
+    private static final long RAMP_EXTEND_MS = 300;
+    private static final long RAMP_RETRACT_MS = 300;
 
     // Limelight
     private double avgTx = 0;
@@ -87,62 +97,46 @@ public class Case1 extends LinearOpMode {
     private CRservoPID righthoodPID;
     private double lastAngles2;
     private double angle2;
+    private double turretAngleDeg = 0;
+    private double lastAimTarget = Double.NaN;
+
+    // Auto clock for the second-flower time gate (AUTO is 30 s).
+    private final ElapsedTime autoTimer = new ElapsedTime();
+    private static final double SECOND_FLOWER_CUTOFF_SECONDS = 17.0;
+    private static final double FLOWER_CUTOFF_SECONDS = 18.5;
 
     private static final double TURRET_DEADBAND_DEG = 2.0;
     private static final double TURRET_MIN_ANGLE = -170; // degrees from the init position
     private static final double TURRET_MAX_ANGLE = 170;
     private static final double AIM_TIMEOUT_SECONDS = 2.0; // give up aiming after this
     private static final double TURRET_TX_SIGN = 1.0; // Dec 8 bench: -1 turned the wrong way
+    private static final double SHOOT_TIME = 3.0;
 
     // Poses
     private final Pose startPose = p.of(58.9089, 9.2764, 180);
-    private final Pose HiveTip2 = p.of(60, 130, 0);
-    private final Pose intakePose = p.of(11, 9.2764, 180);
+    private final Pose HiveTip2 = p.of(43.23, 128.24, 0);
+    private final Pose intakePose = p.of(10.5, 9.2764, 180);
+    private final Pose controlPose = p.of(30.19, 22.08, 180);
+    private final Pose Flower = p.of(17.57, 46.73, 180);
+    // Point-symmetric mirror of Flower across field center (144 - x, 144 - y,
+    // heading + 180). FIELD-VERIFY before trusting this pose.
+    private final Pose otherFlower = p.of(126.43, 97.27, 0);
+    private final Pose park = p.of(13, 96, 180);
 
-    private final Pose controlPose = p.of(30.19, 22.08, -180);
+    private Path path1() { return line(startPose, intakePose).linear(startPose, intakePose); }
+    private Path path2() { return line(intakePose, startPose).linear(intakePose, startPose); }
+    private Path path3() { return line(startPose, controlPose).linear(startPose, controlPose); }
+    private Path path4() { return line(controlPose, park).linear(controlPose, park); }
+    private Path path5() { return line(intakePose, HiveTip2).linear(intakePose, HiveTip2); }
+    private Path path6() { return line(HiveTip2, Flower).linear(HiveTip2, Flower); }
+    private Path path7() { return line(Flower, HiveTip2).linear(Flower, HiveTip2); }
+    private Path path8() { return line(HiveTip2, park).linear(HiveTip2, park); }
+    private Path path9() { return line(HiveTip2, otherFlower).linear(HiveTip2, otherFlower); }
+    private Path path10() { return line(otherFlower, HiveTip2).linear(otherFlower, HiveTip2); }
 
-    // Detour around the west side of the HIVE (the HIVE spans x 47-97,
-    // y 52-92 — a straight line from the start pose to HiveTip2 at x ~60
-    // would drive straight through its support post).
-    private final Pose westPoint1 = p.of(25, 22, 180);
-    private final Pose westPoint2 = p.of(25, 110, 0);
-
-    private final Pose park = p.of(13, 96, -180);
-
-    private Path path1() {
-        return line(startPose, intakePose).linear(startPose, intakePose);
-    }
-
-    private Path path2() {
-        return line(intakePose, startPose).linear(intakePose, startPose);
-    }
-
-    private Path path3() {
-        return line(startPose, controlPose).linear(startPose, controlPose);
-    }
-
-    private Path path4() {
-        return line(controlPose, park).linear(controlPose, park);
-    }
-
-    private Path path5() {
-        return line(startPose, westPoint1).linear(startPose, westPoint1);
-    }
-
-    private Path path5b() {
-        return line(westPoint1, westPoint2).linear(westPoint1, westPoint2);
-    }
-
-    private Path path5c() {
-        return line(westPoint2, HiveTip2).linear(westPoint2, HiveTip2);
-    }
-
-    private Path path6() {
-        return line(HiveTip2, park).linear(HiveTip2, park);
-    }
-
-
-    //Base Ivy Command implementation with sensible defaults.
+    /**
+     * Base Ivy Command implementation with sensible defaults.
+     */
     private abstract static class BaseCommand implements Command {
         @Override public Set<Object> requirements() { return Collections.emptySet(); }
         @Override public int priority() { return 0; }
@@ -155,15 +149,29 @@ public class Case1 extends LinearOpMode {
         @Override public void end(EndCondition endCondition) {}
     }
 
-    // Turret yaw in degrees, continuous (unwrapped) from the analog encoder.
-    private double turretAngle() {
+    /** Update the unwrapped turret angle once per loop. */
+    private void updateTurretAngle() {
         double angles = hoodEncoder.getVoltage() / 3.3 * 360;
         double deltaAngle = angles - lastAngles2;
         if (deltaAngle < -180) deltaAngle += 360;
         else if (deltaAngle > 180) deltaAngle -= 360;
         angle2 += deltaAngle;
         lastAngles2 = angles;
-        return angle2;
+        turretAngleDeg = angle2;
+    }
+
+    /** Turret yaw in degrees, continuous (unwrapped) from the analog encoder. */
+    private double turretAngle() {
+        return turretAngleDeg;
+    }
+
+    private void setTurretTarget(double target) {
+        // CRservoPID.setTarget() resets I/D, so only re-send on a real change.
+        if (Double.isNaN(lastAimTarget) || Math.abs(target - lastAimTarget) > 1.0) {
+            lefthoodPID.setTarget(target);
+            righthoodPID.setTarget(target);
+            lastAimTarget = target;
+        }
     }
 
     private double clamp(double value, double min, double max) {
@@ -287,17 +295,16 @@ public class Case1 extends LinearOpMode {
                 timer.reset();
                 // Tag's absolute angle = current turret angle + tx.
                 // TURRET_TX_SIGN flips the aim if the turret turns away.
+                lastAimTarget = Double.NaN;
                 double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                lefthoodPID.setTarget(target);
-                righthoodPID.setTarget(target);
+                setTurretTarget(target);
             }
 
             @Override public void execute() {
                 if (detectedTagCount > 0) {
                     if (Math.abs(avgTx) > TURRET_DEADBAND_DEG) {
                         double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                        lefthoodPID.setTarget(target);
-                        righthoodPID.setTarget(target);
+                        setTurretTarget(target);
                     }
                     lefthoodPID.update(turretAngle());
                     righthoodPID.update(turretAngle());
@@ -325,11 +332,11 @@ public class Case1 extends LinearOpMode {
         };
     }
 
-
-     // Spin up the flywheels and set the hood servo position from the Limelight
-     // distance, then wait until the flywheels are within tolerance.
-     // Falls back to the preset velocity/hood position when no tag is visible.
-
+    /**
+     * Spin up the flywheels and set the hood servo position from the Limelight
+     * distance, then wait until the flywheels are within tolerance.
+     * Falls back to the preset velocity/hood position when no tag is visible.
+     */
     private Command spinUpShooter(double fallbackRPM) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
@@ -363,9 +370,9 @@ public class Case1 extends LinearOpMode {
         };
     }
 
-
-     //Command to run intake and transfer to feed elements into the shooter for a specified duration.
-
+    /**
+     * Command to run intake and transfer to feed elements into the shooter for a specified duration.
+     */
     private Command shootElements(double durationSeconds) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
@@ -398,22 +405,54 @@ public class Case1 extends LinearOpMode {
         };
     }
 
-    // Set Pedro's max drive power for the paths that follow.
-    private Command setMaxPower(double power) {
+    /**
+     * Slow garden drive from startPose to intakePose without follower.setMaxPower()
+     * (not present in Pedro 3). Steps a hold target along the straight garden
+     * line at GARDEN_SPEED_IN_PER_SEC while intakeElements() runs in parallel.
+     */
+    private Command gardenIntakeDrive() {
         return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private double totalDistance;
+
             @Override
             public void start() {
-                follower.setMaxPower(power);
+                timer.reset();
+                totalDistance = Math.hypot(intakePose.x() - startPose.x(), intakePose.y() - startPose.y());
+                follower.hold(startPose);
+            }
+
+            @Override
+            public void execute() {
+                double progress = totalDistance <= 0 ? 1.0
+                        : clamp(timer.seconds() * GARDEN_SPEED_IN_PER_SEC / totalDistance, 0, 1);
+                double x = startPose.x() + (intakePose.x() - startPose.x()) * progress;
+                double y = startPose.y() + (intakePose.y() - startPose.y()) * progress;
+                follower.hold(p.of(x, y, 180));
+            }
+
+            @Override
+            public boolean done() {
+                double dx = intakePose.x() - follower.pose().x();
+                double dy = intakePose.y() - follower.pose().y();
+                boolean arrived = Math.hypot(dx, dy) < 2.0;
+                return (timer.seconds() * GARDEN_SPEED_IN_PER_SEC >= totalDistance && arrived)
+                        || timer.seconds() > GARDEN_TIMEOUT_SECONDS;
+            }
+
+            @Override
+            public void end(EndCondition endCondition) {
+                follower.hold(intakePose);
             }
         };
     }
 
-//
-//      Intake that runs until it is cancelled. Used inside a deadline() group
-//      with a path: it starts when the path starts, and its end() stops the
-//      motors when the path finishes. done() must return false — the base
-//      class returns true, which would end the intake on the first tick.
-//
+    /**
+     * Intake that runs until it is cancelled. Used inside a deadline() group
+     * with a path: it starts when the path starts, and its end() stops the
+     * motors when the path finishes. done() must return false — the base
+     * class returns true, which would end the intake on the first tick.
+     */
     Command intakeElements() {
         return new BaseCommand() {
             @Override
@@ -435,7 +474,57 @@ public class Case1 extends LinearOpMode {
         };
     }
 
-    // Command to stop shooter flywheels and intake/transfer.
+    private Command extendRamp() {
+        return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+
+            @Override
+            public void start() {
+                timer.reset();
+                leftExt.setPower(RAMP_POWER);
+                rightExt.setPower(RAMP_POWER);
+            }
+
+            @Override
+            public boolean done() {
+                return timer.milliseconds() >= RAMP_EXTEND_MS;
+            }
+
+            @Override
+            public void end(EndCondition endCondition) {
+                leftExt.setPower(0);
+                rightExt.setPower(0);
+            }
+        };
+    }
+
+    private Command retractRamp() {
+        return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+
+            @Override
+            public void start() {
+                timer.reset();
+                leftExt.setPower(-RAMP_POWER);
+                rightExt.setPower(-RAMP_POWER);
+            }
+
+            @Override
+            public boolean done() {
+                return timer.milliseconds() >= RAMP_RETRACT_MS;
+            }
+
+            @Override
+            public void end(EndCondition endCondition) {
+                leftExt.setPower(0);
+                rightExt.setPower(0);
+            }
+        };
+    }
+
+    /**
+     * Command to stop shooter flywheels and intake/transfer.
+     */
     private Command stopShooter() {
         return new BaseCommand() {
             @Override
@@ -445,6 +534,8 @@ public class Case1 extends LinearOpMode {
                 lastSpinTarget = 0;
                 intake.setPower(0.0);
                 transfer.setPower(0.0);
+                leftExt.setPower(0.0);
+                rightExt.setPower(0.0);
             }
 
             @Override
@@ -454,55 +545,81 @@ public class Case1 extends LinearOpMode {
         };
     }
 
+    private Command shootVolley() {
+        return sequential(
+                aimTurret(),
+                spinUpShooter(TARGET_SHOOT_VELOCITY),
+                shootElements(SHOOT_TIME),
+                stopShooter()
+        );
+    }
+
+    private Command flowerTrip(Path toFlower, Path backToHive) {
+        return sequential(
+                extendRamp(),
+                deadline(follow(follower, toFlower), intakeElements()),
+                deadline(waitMs(700), intakeElements()),
+                retractRamp(),
+                follow(follower, backToHive),
+                shootVolley()
+        );
+    }
+
+    private Command parkFromHive() {
+        return sequential(
+                retractRamp(),
+                follow(follower, path8())
+        );
+    }
+
+    private Command otherSideContinuation() {
+        return sequential(
+                follow(follower, path5()),
+                shootVolley(),
+                conditional(
+                        () -> autoTimer.seconds() < FLOWER_CUTOFF_SECONDS,
+                        sequential(
+                                flowerTrip(path6(), path7()),
+                                conditional(
+                                        () -> autoTimer.seconds() < SECOND_FLOWER_CUTOFF_SECONDS,
+                                        sequential(
+                                                flowerTrip(path9(), path10()),
+                                                parkFromHive()
+                                        ),
+                                        parkFromHive()
+                                )
+                        ),
+                        parkFromHive()
+                )
+        );
+    }
+
     private Command autoRoutine() {
         return sequential(
-
+                // 1) Shoot volley 1 from start.
                 recordTyBefore(),
                 aimTurret(),
                 spinUpShooter(TARGET_SHOOT_VELOCITY),
-                shootElements(5.0),
-
-                // Let the HIVE tip and settle, and the Limelight get a fresh
-                // reading, before the tip check.
+                shootElements(SHOOT_TIME),
                 waitMs(1000),
-
                 checkTip(),
-
                 stopShooter(),
-                // Garden intake: slow the drive before path1, intake while
-                // creeping to intakePose, dwell briefly with the intake on,
-                // then restore normal speed for the return path.
-                setMaxPower(GARDEN_INTAKE_MAX_POWER),
-                deadline(follow(follower, path1()), intakeElements()),
+
+                // 2) Intake from the garden.
+                deadline(gardenIntakeDrive(), intakeElements()),
                 deadline(waitMs(GARDEN_DWELL_MS), intakeElements()),
-                setMaxPower(NORMAL_MAX_POWER),
 
-                follow(follower, path2()),
-
+                // 3) Tipped: continue to the other side. Not tipped: shoot
+                // backups, return to intakePose, then run the same path5
+                // continuation as the tipped branch.
                 conditional(
                         () -> hiveTipped,
-                        sequential(                          // true: it tipped, shoot the other side
-                                follow(follower, path5()),
-                                follow(follower, path5b()),
-                                follow(follower, path5c()),
-
-                                // Re-aim from the new spot: the turret is still
-                                // pointing at the old shooting direction.
-                                aimTurret(),
-                                spinUpShooter(TARGET_SHOOT_VELOCITY),
-                                shootElements(5.0),
-
-                                stopShooter(),
-
-                                follow(follower, path6())
-                        ),
-                        sequential(                          // false: didn't tip, shoot volley 2
-                                aimTurret(),
-                                spinUpShooter(TARGET_SHOOT_VELOCITY),
-                                shootElements(5.0),
-                                stopShooter(),
-                                follow(follower, path3()),
-                                follow(follower, path4())
+                        otherSideContinuation(),
+                        sequential(
+                                follow(follower, path2()),
+                                shootVolley(),
+                                follow(follower, path1()),
+                                otherSideContinuation()
                         )
                 )
         );
@@ -520,6 +637,11 @@ public class Case1 extends LinearOpMode {
         // Mechanisms initialization
         intake = hardwareMap.get(DcMotorEx.class, "intake");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
+        leftExt = hardwareMap.get(CRServo.class, "intake1");
+        rightExt = hardwareMap.get(CRServo.class, "intake2");
+        rightExt.setDirection(CRServo.Direction.REVERSE); // matches TeleOp
+        leftExt.setPower(0);
+        rightExt.setPower(0);
         hoodServo = hardwareMap.get(Servo.class, "hoodangle");
         hoodServo.scaleRange(0, 0.7);
         setHoodServoPos(FALLBACK_HOOD_POS);
@@ -556,10 +678,12 @@ public class Case1 extends LinearOpMode {
         telemetry.update();
 
         waitForStart();
+        autoTimer.reset();
         schedule(autoRoutine());
 
         while (opModeIsActive()) {
             follower.update();
+            updateTurretAngle();
             updateLimelight();
             Scheduler.execute();
 
@@ -586,6 +710,7 @@ public class Case1 extends LinearOpMode {
             telemetry.addData("TY before", "%.2f", tyBefore);
             telemetry.addData("HIVE tipped", hiveTipped);
             telemetry.addData("Turret angle", "%.1f", turretAngle());
+            telemetry.addData("Auto time", "%.1f", autoTimer.seconds());
 
             if (follower.currentPath() != null) {
                 telemetry.addData("Current path distance remaining", follower.distanceToEndpoint());
@@ -596,5 +721,3 @@ public class Case1 extends LinearOpMode {
         }
     }
 }
- */
-

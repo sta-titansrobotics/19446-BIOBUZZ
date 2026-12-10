@@ -30,17 +30,24 @@ import biobuzz.tuning;
  * 0.7 = max bend (the measured travel range). No degree calibration needed —
  * the curve fits position directly.
  *
+ * ADAPTED TO coords_auto (Dec 10, 2026): distance, velocity, and hood
+ * functions are byte-identical to coords_auto's getDistanceFromTag /
+ * getVelocityFromDistance / getHoodPosFromDistance, the hood servo uses the
+ * same scaleRange(0, 0.7) + clamp(pos / 0.7, 0, 1) send, the feed gate and
+ * no-tag fallback match coords_auto, and curve-mode dpad adjusts hoodTrim
+ * exactly like TeleOp. Bench PREDICTED therefore tests the exact TeleOp
+ * shooter. NOTE: coords_auto runs the black cubic only; the autos run the
+ * smooth combined curve (60 in: 709 vs 724) — swap both to smooth together
+ * after shot groups lock the numbers.
+ *
  * Tune in this order (tape measure = ground truth):
  *   1. Distance: record (Avg Area %, taped distance) -> Desmos power fit
  *      y1 ~ a*x1^b -> DIST_K=a, DIST_EXP=b.
  *   2. Velocity: at each taped distance, find the flywheel speed that lands balls
- *      in the CELL -> Desmos quadratic y1 ~ a*x1^2 + b*x1 + c
- *      -> VEL_C=a, VEL_B=b, VEL_A=c.
+ *      in the CELL -> Desmos cubic -> VEL_C0..VEL_C3.
  *   3. Hood: at each distance (velocity on the curve), step the servo position
- *      until the group centers -> Desmos quadratic -> HOOD_POS_C=a, HOOD_POS_B=b, HOOD_POS_A=c.
- * Coefficients tuned here are local to this file — copy the final values into
- * ShooterCurves when done. Dashboard edits reset on app restart, so write
- * finals into the code.
+ *      until the group centers -> Desmos exponential -> HOOD_K, HOOD_BASE.
+ * Dashboard edits reset on app restart, so write finals into the code.
  *
  * Flywheels run through the same VelocityPID + tuning gains as coords_auto,
  * so the speeds fitted here are the speeds TeleOp will actually hold.
@@ -51,8 +58,10 @@ import biobuzz.tuning;
  * read battery voltage or display voltage telemetry.
  *
  * Controls (gamepad2): A hold = spin flywheels, right trigger = feed (only at
- * speed), left trigger = outtake, Y = RPM manual/predicted toggle,
- * X = hood curve/manual toggle, dpad up/down = manual hood position +-0.02.
+ * speed; transfer holds at -0.5 until at speed, same as coords_auto),
+ * left trigger = intake in / transfer hold, B = outtake (coords_auto uses Y;
+ * bench Y toggles RPM manual/predicted), X = hood curve/manual toggle,
+ * dpad up/down = hoodTrim +-0.02 in curve mode, manual hood +-0.02 in manual mode.
  */
 @Config
 @TeleOp
@@ -68,7 +77,7 @@ public class LimelightDistance extends OpMode {
 
     private double distance;
     private double avgAreaPct;   // tuning input: avg per-fiducial area x100 (matches coords_auto)
-    private final int[] targetTagIds = {30, 31, 32, 33};
+    private final int[] targetTagIds = {30, 31, 32, 33, 34, 35, 36, 37};
     private double curveRPM;
     private double targetRPM;
     private double lastSpinTarget = -1000;  // last value sent to VelocityPID.setTarget()
@@ -79,6 +88,7 @@ public class LimelightDistance extends OpMode {
     // Hood manual control (gamepad2): X toggles curve/manual, dpad up/down steps 0.02.
     private boolean hoodManual = false;
     private double manualHoodPos = 0.35;
+    private double hoodTrim = 0;   // curve-mode dpad trim, same as coords_auto
     private boolean rpmManual = true;   // true = MANUAL_RPM, false = predicted curveRPM
     private String rpmMode = "MANUAL";
     private boolean prevX, prevUp, prevDown, prevA, prevY;
@@ -93,26 +103,27 @@ public class LimelightDistance extends OpMode {
 
     // Distance curve: distance = DIST_K * ta^DIST_EXP
     // (ta in percent 0-100, distance in inches)
+    // STARTING GUESS ONLY — replace after Step 1. Do not zero these:
+    // DIST_K=0 makes distance 0; DIST_EXP=0 makes distance constant.
     public static double DIST_K = 15.35684;
     public static double DIST_EXP = -1.0311;
-    // Flywheel curve: rpm = VEL_A + VEL_B*d + VEL_C*d^2 (d in inches)
+    // Flywheel curve (coords_auto cubic): velo = C0 + C1*d + C2*d^2 + C3*d^3
     // NOTE: these "RPM" values are flywheel ticks/s, same units as coords_auto targetvelo.
-    public static double VEL_A = 880;
-    public static double VEL_B = 2.71;
-    public static double VEL_C = -0.00217;
+    // Do not zero all four: predicted target becomes 0 and At speed can read
+    // true with wheels stopped.
+    public static double VEL_C0 = 456.30763;
+    public static double VEL_C1 = 13.72828;
+    public static double VEL_C2 = -0.24525;
+    public static double VEL_C3 = 0.00144357;
     public static double MANUAL_RPM = 750;   // manual-mode flywheel speed; Y toggles manual/predicted
 
-    // Hood curve: servoPos = HOOD_POS_A + HOOD_POS_B*d + HOOD_POS_C*d^2 (d in inches)
+    // Hood curve (coords_auto exponential): servoPos = HOOD_K * HOOD_BASE^d
     // Servo position: 0.0 = hood straight, 0.7 = max bend.
-    // PLACEHOLDER: flat 0.35 until fitted — replace with your Desmos fit.
-    public static double HOOD_POS_A = 0.35;
-    public static double HOOD_POS_B = 0.0;
-    public static double HOOD_POS_C = 0.0;
+    public static double HOOD_K = 0.284045;
+    public static double HOOD_BASE = 1.00724;
     public static double MANUAL_HOOD_POS = -1;  // >=0 = fixed hood position from Dashboard, -1 = off
     public static double HOOD_SERVO_MIN = 0.0;
     public static double HOOD_SERVO_MAX = 0.7;
-
-    // hood angle 0.7
 
     @Override
     public void init(){
@@ -121,7 +132,8 @@ public class LimelightDistance extends OpMode {
         pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");
 
         hoodServo = hardwareMap.get(Servo.class, "hoodangle");
-        hoodServo.setPosition(0.35);
+        hoodServo.scaleRange(0, 0.7);   // same as coords_auto
+        hoodServo.setPosition(clamp(0.35 / 0.7, 0, 1));
 
         // Same VelocityPID + tuning gains as TeleOp, so bench speeds transfer.
         leftshooterPID = new VelocityPID(hardwareMap, "leftshoot", DcMotorEx.Direction.FORWARD, tuning.shootkp, tuning.shootki, tuning.shootkd, tuning.shootkf, tuning.shootmax, tuning.shootmin, tuning.voltagecomp);
@@ -148,10 +160,16 @@ public class LimelightDistance extends OpMode {
         if (x && !prevX) hoodManual = !hoodManual;
         prevX = x;
         boolean up = gamepad2.dpad_up;
-        if (up && !prevUp) manualHoodPos = clamp(manualHoodPos + 0.02, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
+        if (up && !prevUp) {
+            if (hoodManual) manualHoodPos = clamp(manualHoodPos + 0.02, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
+            else hoodTrim = clamp(hoodTrim + 0.02, -0.15, 0.15);
+        }
         prevUp = up;
         boolean down = gamepad2.dpad_down;
-        if (down && !prevDown) manualHoodPos = clamp(manualHoodPos - 0.02, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
+        if (down && !prevDown) {
+            if (hoodManual) manualHoodPos = clamp(manualHoodPos - 0.02, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
+            else hoodTrim = clamp(hoodTrim - 0.02, -0.15, 0.15);
+        }
         prevDown = down;
         boolean y = gamepad2.y;
         if (y && !prevY) rpmManual = !rpmManual;
@@ -178,14 +196,14 @@ public class LimelightDistance extends OpMode {
                 avgAreaPct = sumArea / seen.size() * 100.0;
                 distance = getDistanceFromTag(avgAreaPct);
                 curveRPM = getVelocityFromDistance(distance);
-                curveHoodPos = getHoodPosFromDistance(distance);
+                curveHoodPos = clamp(getHoodPosFromDistance(distance) + hoodTrim, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
                 targetRPM = rpmManual ? MANUAL_RPM : curveRPM;
             }
         }
         if (!valid) {
-            // No tag: manual mode can still test-shoot at MANUAL_RPM;
-            // predicted mode has no distance, so target is 0.
-            targetRPM = rpmManual ? MANUAL_RPM : 0;
+            // No tag: same fallback as coords_auto — predicted mode uses
+            // tuning.targetvelo; manual mode uses MANUAL_RPM.
+            targetRPM = rpmManual ? MANUAL_RPM : tuning.targetvelo;
         }
 
         // --- hood position selection: Dashboard override > gamepad manual > curve ---
@@ -200,7 +218,9 @@ public class LimelightDistance extends OpMode {
             hoodMode = "CURVE";
         }
         targetHoodPos = clamp(targetHoodPos, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
-        hoodServo.setPosition(targetHoodPos);
+        // scaleRange(0, 0.7) is set in init, so send the converted value,
+        // exactly like coords_auto.
+        hoodServo.setPosition(clamp(targetHoodPos / 0.7, 0, 1));
 
         // --- flywheels: hold gamepad2.a to spin at targetRPM through VelocityPID ---
         double spinTarget = gamepad2.a ? targetRPM : 0;
@@ -239,18 +259,24 @@ public class LimelightDistance extends OpMode {
         }
         prevA = gamepad2.a;
 
-        // --- feed: right trigger feeds only at speed (mirrors TeleOp gate) ---
+        // --- feed: identical to coords_auto ---
+        // Right trigger feeds only at speed; until then transfer holds at -0.5.
+        // Left trigger intakes with transfer holding. Outtake is on B here
+        // (coords_auto uses Y, but bench Y toggles RPM manual/predicted).
         if (gamepad2.right_trigger > 0.1) {
             if (atSpeed) {
                 intake.setPower(gamepad2.right_trigger);
                 transfer.setPower(gamepad2.right_trigger);
             } else {
                 intake.setPower(gamepad2.right_trigger);
-                transfer.setPower(-gamepad2.right_trigger);
+                transfer.setPower(-0.5);
             }
         } else if (gamepad2.left_trigger > 0.1) {
-            intake.setPower(-gamepad2.left_trigger);
-            transfer.setPower(-gamepad2.left_trigger);
+            intake.setPower(gamepad2.left_trigger);
+            transfer.setPower(-0.5);
+        } else if (gamepad2.b) {
+            intake.setPower(-1);
+            transfer.setPower(-1);
         } else {
             intake.setPower(0);
             transfer.setPower(0);
@@ -278,6 +304,8 @@ public class LimelightDistance extends OpMode {
         telemetry.addData("Steady avg", "%.0f", steadyAvgVel);
         telemetry.addData("Hood Mode", hoodMode);
         telemetry.addData("Target Hood Pos", "%.3f", targetHoodPos);
+        telemetry.addData("Hood send (scaled)", "%.3f", clamp(targetHoodPos / 0.7, 0, 1));
+        telemetry.addData("Hood trim", "%.2f", hoodTrim);
         telemetry.update();
     }
 
@@ -294,16 +322,13 @@ public class LimelightDistance extends OpMode {
     }
 
     public double getVelocityFromDistance(double d){
-        // Quadratic fit from bench testing: spin the flywheels to this speed
-        // and the balls land in the CELL from distance d (inches).
-        return VEL_A + VEL_B * d + VEL_C * d * d;
+        // coords_auto cubic, identical coefficients.
+        return VEL_C0 + VEL_C1 * d + VEL_C2 * d * d + VEL_C3 * d * d * d;
     }
 
     public double getHoodPosFromDistance(double d){
-        // Quadratic fit from bench testing: hood servo position (0 = straight,
-        // 0.7 = max bend) that centers the balls in the CELL from distance d,
-        // at the curve flywheel speed.
-        return clamp(HOOD_POS_A + HOOD_POS_B * d + HOOD_POS_C * d * d, HOOD_SERVO_MIN, HOOD_SERVO_MAX);
+        // coords_auto exponential, identical coefficients.
+        return clamp(HOOD_K * Math.pow(HOOD_BASE, d), HOOD_SERVO_MIN, HOOD_SERVO_MAX);
     }
 
     private double clamp(double v, double lo, double hi){
