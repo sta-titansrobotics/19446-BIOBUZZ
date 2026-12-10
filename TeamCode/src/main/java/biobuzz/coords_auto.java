@@ -227,7 +227,6 @@ public class coords_auto extends OpMode {
         lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
         righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
 
-
         //initAprilTag();
         dashboard = FtcDashboard.getInstance();
         FtcDashboard.getInstance().startCameraStream(limelight3A, 0);
@@ -622,9 +621,10 @@ public class coords_auto extends OpMode {
         return 15.35684 * Math.pow(ta, -1.0311);
     }
 
-    public double getVelocityFromDistance(double d){
+    public double getVelocityFromDistance(double d) {
+        double cubic = 420.30763 - 13.72828 * d -0.24525 * d * d +  0.00144357 * d * d * d;
 
-        return 420.30763 + 13.72828 * d - 0.24525 * d * d + 0.00144357 * d * d * d;
+        return cubic;
     }
 
     public double getHoodPosFromDistance(double d){
