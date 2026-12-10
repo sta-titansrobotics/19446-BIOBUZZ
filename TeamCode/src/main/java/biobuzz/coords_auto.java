@@ -182,6 +182,9 @@ public class coords_auto extends OpMode {
         limelight3A.start();
 
         hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
+        lastAngles2 = hoodvolt.getVoltage() / 3.3 * 360;
+        angle2 = lastAngles2;
+        hood_start = angle2;
 
         //---------CHANGE---------------
         /*
@@ -238,8 +241,8 @@ public class coords_auto extends OpMode {
         updateLimelight();
         Pose2D pose = pinpoint.getPosition();
 
-        shooteravg = (leftshooterPID.velocity() + rightshooterPID.velocity()) / 2.0;
-        hood_position = hoodangle() - hood_start;
+        shooteravg = (leftshooterPID.velocity()+rightshooterPID.velocity())/2;
+        hood_position = hoodangle()+160;
 
         boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
 
@@ -264,17 +267,34 @@ public class coords_auto extends OpMode {
         }
         hoodangle.setPosition(targetHoodPos);
 
+        //old shooterlogic
+        /*
+        if (gamepad2.a){
+            rightshooterPID.setTarget(tuning.targetvelo);
+            leftshooterPID.setTarget(tuning.targetvelo);
+        } else {
+            rightshooterPID.setTarget(0);
+            leftshooterPID.setTarget(0);
+        }
+
+        if (Math.abs(tuning.targetvelo-shooteravg)<150){
+            readyToShoot = true;
+        } else {
+            readyToShoot = false;
+        }
+         */
+
         if (gamepad2.right_trigger>0.1) {
             if (readyToShoot){
                 intake.setPower(gamepad2.right_trigger);
                 transfer.setPower(gamepad2.right_trigger);
             } else {
                 intake.setPower(gamepad2.right_trigger);
-                transfer.setPower(-0.3);
+                transfer.setPower(-0.5);
             }
         } else if (gamepad2.left_trigger>0.1){
             intake.setPower(gamepad2.left_trigger);
-            transfer.setPower(-0.3);
+            transfer.setPower(-0.5);
         } else if (gamepad2.y){
             intake.setPower(-1);
             transfer.setPower(-1);
@@ -311,11 +331,11 @@ public class coords_auto extends OpMode {
         //righthood.setPower(gamepad2.left_stick_x);
 
         if (gamepad2.right_bumper){
-            leftExt.setPower(0.5);
-            rightExt.setPower(0.5);
+            leftExt.setPower(1);
+            rightExt.setPower(1);
         } else if (gamepad2.left_bumper){
-            leftExt.setPower(-0.5);
-            rightExt.setPower(-0.5);
+            leftExt.setPower(-1);
+            rightExt.setPower(-1);
         } else {
             leftExt.setPower(0);
             rightExt.setPower(0);
@@ -462,12 +482,6 @@ public class coords_auto extends OpMode {
                 telemetry.addLine("2");
             }
         }
-
-
-
-        hood_start = hoodangle();
-        telemetry.addData("encoder", hoodangle());
-        telemetry.update();
     }
 
     /** This method is called once at the start of the OpMode.

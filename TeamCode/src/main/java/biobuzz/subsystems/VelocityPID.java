@@ -2,6 +2,7 @@ package biobuzz.subsystems;
 
 import com.acmerobotics.dashboard.FtcDashboard;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
@@ -17,7 +18,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
  * velocitypid.function(params);
  */
 public class VelocityPID {
-    private DcMotor motor;
+    private DcMotorEx motor;
     private VoltageSensor voltageSensor;
 
     // PID State Variables
@@ -40,7 +41,7 @@ public class VelocityPID {
 
     //configuring motor to control
     public VelocityPID(HardwareMap hardwareMap, String motor_name, DcMotorSimple.Direction direction, double kp, double ki, double kd, double kf, double max_power, double min_power, double Voltage_compensation){
-        motor = hardwareMap.get(DcMotor.class, motor_name);
+        motor = hardwareMap.get(DcMotorEx.class, motor_name);
         voltageSensor = hardwareMap.get(VoltageSensor.class, "Control Hub");
         motor.setDirection(direction);
         motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
@@ -78,13 +79,10 @@ public class VelocityPID {
 
     //actual update loop
     public void update() {
-        double current = motor.getCurrentPosition();
+        velocity = motor.getVelocity();
         double deltaTime = timer.seconds();
 
         FtcDashboard dashboard = FtcDashboard.getInstance();
-
-        if (deltaTime != 0)
-            velocity = (current-previous)/deltaTime;
 
         double error = target - velocity;
 
@@ -97,12 +95,12 @@ public class VelocityPID {
         }
 
         //power calculation
-        double power = (kp * error) + (ki * integ) + (kd * deriv) + (kf*target*voltage_compensation*voltageSensor.getVoltage());
+        double power = (kp * error) + (ki * integ) + (kd * deriv) + (kf*target*(12/voltageSensor.getVoltage())*voltage_compensation);
         motor.setPower(clamp(power, min, max));
 
         //telemetry
         dashboard.getTelemetry().addData("power", motor.getPower());
-        dashboard.getTelemetry().addData("position", current);
+        dashboard.getTelemetry().addData("velocity", velocity);
         dashboard.getTelemetry().addData("target", target);
         dashboard.getTelemetry().addData("error", error);
         dashboard.getTelemetry().addData("integral", integ);
@@ -111,7 +109,6 @@ public class VelocityPID {
 
         timer.reset();
         preverr = error;
-        previous = current;
     }
 
     public boolean withinRange(double toleranceTicks) {

@@ -12,7 +12,7 @@ public class tuning {
     public static double shootmax = 1.0;
     public static double shootmin = 0.0;
     public static double targetvelo = 700;
-    public static double voltagecomp = 0.08333333333333333; // default for 12v as baseline. to calculate, perform 1 divided by the voltage when it was tuned
+    public static double voltagecomp = 0.9;
     //values at 10.60 volts of batt power (during transfer)
 
     public static double hoodkp = -0.01; //0.001
