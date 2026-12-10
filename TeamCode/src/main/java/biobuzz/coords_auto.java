@@ -628,6 +628,8 @@ public class coords_auto extends OpMode {
     public double getHoodPosFromDistance(double d){
 
         return clamp(0.304788 + 0.00965501 * d + -0.0000258613 * d * d, 0, 0.7);
+
+        //return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7); // not sure if this is the new or old one
     }
 
 
