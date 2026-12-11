@@ -3,9 +3,7 @@ package pedro_example;
 import static com.pedropathing.api.Paths.line;
 import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
-import static com.pedropathing.ivy.commands.Commands.waitUntil;
 import static com.pedropathing.ivy.groups.Groups.deadline;
-import static com.pedropathing.ivy.groups.Groups.race;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 import static com.pedropathing.ivy.commands.Commands.conditional;
@@ -69,9 +67,9 @@ public class Case3 extends LinearOpMode {
     // CR servos have no position feedback here, so extend/retract are timed.
     // Measure full travel on the bench and set these times to reach the stops
     // without stalling hard against them.
-    private static final double RAMP_POWER = 1.0; // Ethan Case1 value; sign/time unmeasured
-    private static final long RAMP_EXTEND_MS = 300; // Ethan Case1 value; measure full travel
-    private static final long RAMP_RETRACT_MS = 300; // Ethan Case1 value; measure full travel
+    private static final double RAMP_POWER = -1.0;
+    private static final long RAMP_EXTEND_MS = 3000;
+    private static final long RAMP_RETRACT_MS = 3000;
 
     // Limelight
     private double avgTx = 0;
@@ -84,6 +82,16 @@ public class Case3 extends LinearOpMode {
     private static final double TIP_TY_DROP = 5.0; // degrees — MEASURE THIS on the bench
     private static final int[] TARGET_TAG_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
 
+    // Case3 shoots its preload, intakes the garden, then waits at the
+    // shoot spot for the alliance partner to score 8 pollen on the
+    // other side and tip the HIVE. If no tip is detected by this auto
+    // time, the robot skips the remaining shots and just parks.
+    // 5 s left on the 30 s auto clock: abandon scoring, go park.
+    private static final double PARK_GUARD_SECONDS = 25.0;
+    private static final double GARDEN_SPEED_IN_PER_SEC = 16.0;
+    private static final double GARDEN_TIMEOUT_SECONDS = 6.0;
+    private static final int GARDEN_DWELL_MS = 500;
+
     // Turret (same hardware as TeleOp: the two hood CR servos + the encoder)
     private CRServo lefthood;
     private CRServo righthood;
@@ -95,12 +103,8 @@ public class Case3 extends LinearOpMode {
     private double turretAngleDeg = 0;
     private double lastAimTarget = Double.NaN;
 
-    // Auto clock for the second-flower time gate (AUTO is 30 s).
+    // Auto clock (AUTO is 30 s).
     private final ElapsedTime autoTimer = new ElapsedTime();
-    private static final double PARTNER_FEED_CUTOFF_SECONDS = 17.0;
-    private static final double OTHER_FLOWER_CUTOFF_SECONDS = 20.0;
-    private static final double FINAL_SHOT_CUTOFF_SECONDS = 24.0;
-    private static final long PARTNER_FEED_MS = 2500;
 
     private static final double TURRET_DEADBAND_DEG = 2.0;
     private static final double TURRET_MIN_ANGLE = -170; // degrees from the init position
@@ -109,36 +113,30 @@ public class Case3 extends LinearOpMode {
     private static final double TURRET_TX_SIGN = 1.0; // Dec 8 bench: -1 turned the wrong way
     private static final double SHOOT_TIME = 3.0;
 
-    // Poses (Ethan Case3 visualizer poses + opposite-side/flower poses).
-    // FIELD-VERIFY: point2 x=3.10 is very close to the wall for an 18-in robot.
-    private final Pose startPose = p.of(26.1258, 6.9267, 90);
-    private final Pose point1 = p.of(26.0791, 7.7061, 180);
-    private final Pose point2 = p.of(3.1012, 8.0014, 179.2637);
-    private final Pose point3 = p.of(31.0902, 25.3715, 180);
-    private final Pose point8 = p.of(30.8927, 25.8488, 0);
-    private final Pose park = p.of(9.8829, 95.8569, 106.7048);
-    private final Pose westLane = p.of(10, 72, 90);
-    private final Pose HiveTip2 = p.of(43.23, 128.24, 0);
-    private final Pose flowerApproach = p.of(95.392, 108, 90);
-    private final Pose flowerPose = p.of(95.392, 124, 90);
-    private final Pose otherFlowerApproach = p.of(48.608, 36, -90);
-    private final Pose otherFlowerPose = p.of(48.608, 20, -90);
+    private static final double TURRET_ANGLE_SIGN = -1.0; // flip to +1 if turret rotates away from target
+    private static final double TURRET_ANGLE_KP = 0.02;
+    private static final double TURRET_ANGLE_MAX_POWER = 0.7;
+    private static final double TURRET_ANGLE_TOL_DEG = 3.0;
+    private static final double TURRET_ANGLE_TIMEOUT_SECONDS = 2.5;
 
-    private Path path1() { return line(startPose, point1).constant(point1); }
-    private Path path2() { return line(point1, point2).tangent(); }
-    private Path pathCross1() { return line(point2, westLane).linear(point2, westLane); }
-    private Path pathCross2() { return line(westLane, HiveTip2).linear(westLane, HiveTip2); }
-    private Path pathToFlowerApproach() { return line(HiveTip2, flowerApproach).linear(HiveTip2, flowerApproach); }
-    private Path pathToFlower() { return line(flowerApproach, flowerPose).linear(flowerApproach, flowerPose); }
-    private Path pathFlowerBack() { return line(flowerPose, flowerApproach).linear(flowerPose, flowerApproach); }
-    private Path pathBackToHive() { return line(flowerApproach, HiveTip2).linear(flowerApproach, HiveTip2); }
-    private Path pathDown1() { return line(HiveTip2, westLane).linear(HiveTip2, westLane); }
-    private Path pathDown2() { return line(westLane, otherFlowerApproach).linear(westLane, otherFlowerApproach); }
-    private Path pathToOtherFlower() { return line(otherFlowerApproach, otherFlowerPose).linear(otherFlowerApproach, otherFlowerPose); }
-    private Path pathOtherFlowerBack() { return line(otherFlowerPose, otherFlowerApproach).linear(otherFlowerPose, otherFlowerApproach); }
-    private Path pathToPoint8() { return line(otherFlowerApproach, point8).linear(otherFlowerApproach, point8); }
-    private Path pathPark() { return line(point8, park).tangent(); }
-    private Path pathParkFromHive() { return line(HiveTip2, park).linear(HiveTip2, park); }
+    // Poses
+    private final Pose startPose = p.of(34, 9.2764, 180);
+    // FIELD-VERIFY: x = 3.10 is wall-overlap close for an 18-in robot
+    // unless the pose origin is offset.
+    private final Pose gardenEnd = p.of(9, 9.28, 180);
+    // Side flower (bottom flower) — FIELD-VERIFY alignment and contact.
+    // West flower (0, 48.6): approach heading west. flowerPose center
+    // 16.5 in from the wall mirrors Case1's tuned Flower distance
+    // (144 - 127.5 = 16.5).
+    private final Pose flowerApproach = p.of(32, 48.6, 180);
+    private final Pose flowerPose = p.of(12, 48.6, 180);
+    private final Pose park = p.of(9.8829, 95.8569, 0);
+
+    private Path path2() { return line(gardenEnd, startPose).linear(gardenEnd, startPose); }
+    private Path path1() { return line(startPose, flowerApproach).linear(startPose, flowerApproach); }
+    private Path pathofFlower() { return line(flowerApproach, flowerPose).linear(flowerApproach, flowerPose); }
+    private Path pathFlowerBack() { return line(flowerPose, startPose).linear(flowerPose, startPose); }
+    private Path pathPark() { return line(startPose, park).linear(startPose, park); }
 
     /**
      * Base Ivy Command implementation with sensible defaults.
@@ -171,15 +169,6 @@ public class Case3 extends LinearOpMode {
         return turretAngleDeg;
     }
 
-    private void setTurretTarget(double target) {
-        // CRservoPID.setTarget() resets I/D, so only re-send on a real change.
-        if (Double.isNaN(lastAimTarget) || Math.abs(target - lastAimTarget) > 1.0) {
-            lefthoodPID.setTarget(target);
-            righthoodPID.setTarget(target);
-            lastAimTarget = target;
-        }
-    }
-
     private double clamp(double value, double min, double max) {
         return Math.min(Math.max(value, min), max);
     }
@@ -187,7 +176,7 @@ public class Case3 extends LinearOpMode {
     private void setHoodServoPos(double physicalPos) {
         // hoodServo uses scaleRange(0, 0.7), so setPosition takes 0-1 input
         // while getHoodPosFromDistance returns physical servo position 0.0-0.7.
-        hoodServo.setPosition(clamp(physicalPos / 0.7, 0, 1));
+        hoodServo.setPosition(clamp(physicalPos, 0, 1));
     }
 
     private void applyShooterTargets(double fallbackRPM, boolean force) {
@@ -209,13 +198,20 @@ public class Case3 extends LinearOpMode {
         return 15.35684 * Math.pow(ta, -1.0311);
     }
 
-    public double getVelocityFromDistance(double d) {
-
-        return 444.64617 * Math.pow(0.100664, d);
+    public double getVelocityFromDistance(double d){
+        if (d<=50) {
+            return 612.919 - 0.138411 * d + 0.04 * d * d;
+        } else {
+            return (d/4)+695;
+        }
+        //return 444.64617*Math.pow(d, 0.100664);
     }
 
-    public double getHoodPosFromDistance(double d) {
-        return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7);
+    public double getHoodPosFromDistance(double d){
+
+        return clamp(0.304788 + 0.00965501 * d + -0.0000258613 * d * d, 0, 0.7);
+
+        //return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7); // not sure if this is the new or old one
     }
 
     private void updateLimelight() {
@@ -258,10 +254,13 @@ public class Case3 extends LinearOpMode {
         }
     }
 
+    private boolean sawTagsBefore = false;
+
     private Command recordTyBefore() {
         return new BaseCommand() {
             @Override public void start() {
                 if (detectedTagCount > 0) tyBefore = avgTy;
+                sawTagsBefore = detectedTagCount > 0;
             }
             @Override public boolean done() { return true; }
         };
@@ -269,18 +268,54 @@ public class Case3 extends LinearOpMode {
 
     private Command checkTip() {
         return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private int tagFrames = 0;
+
             @Override public void start() {
-                // The HIVE rotates ~30 deg when it tips, so the tags' ty
-                // drops. Compare against the pre-volley ty recorded by
-                // recordTyBefore(). No tags visible -> no measurement, so
-                // default to "not tipped" and shoot volley 2. A lost tag
-                // is NOT a tip.
-                hiveTipped = detectedTagCount > 0
-                        && (tyBefore - avgTy) > TIP_TY_DROP;
+                timer.reset();
+                tagFrames = 0;
             }
-            @Override public boolean done() { return true; }
+
+            @Override public void execute() {
+                if (detectedTagCount > 0) tagFrames++;
+            }
+
+            @Override public boolean done() {
+                if (timer.seconds() < 0.4) return false;
+                hiveTipped = sawTagsBefore && tagFrames == 0;
+                return true;
+            }
         };
     }
+
+    private Command gardenIntakeDrive() {
+        return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private double duration;
+
+            @Override public void start() {
+                timer.reset();
+                double totalDist = Math.hypot(gardenEnd.x() - startPose.x(), gardenEnd.y() - startPose.y());
+                duration = totalDist / GARDEN_SPEED_IN_PER_SEC;
+            }
+
+            @Override public void execute() {
+                double t = Math.min(1.0, timer.seconds() / duration);
+                double x = startPose.x() + (gardenEnd.x() - startPose.x()) * t;
+                double y = startPose.y() + (gardenEnd.y() - startPose.y()) * t;
+                double h = startPose.heading() + wrapDeg(gardenEnd.heading() - startPose.heading()) * t;
+                follower.hold(p.of(x, y, h));
+            }
+
+            @Override public boolean done() {
+                double dx = gardenEnd.x() - follower.pose().x();
+                double dy = gardenEnd.y() - follower.pose().y();
+                boolean arrived = timer.seconds() >= duration && Math.hypot(dx, dy) < 2.0;
+                return arrived || timer.seconds() > GARDEN_TIMEOUT_SECONDS;
+            }
+        };
+    }
+
 
     private Command aimTurret() {
         return new BaseCommand() {
@@ -289,21 +324,17 @@ public class Case3 extends LinearOpMode {
             @Override
             public void start() {
                 timer.reset();
-                // Tag's absolute angle = current turret angle + tx.
-                // TURRET_TX_SIGN flips the aim if the turret turns away.
-                lastAimTarget = Double.NaN;
-                double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                setTurretTarget(target);
+                // TeleOp-identical: setTarget() is never called. The
+                // CRservoPID target stays at its default 0, so
+                // update(avgTx) drives avgTx -> 0 exactly as in
+                // coords_auto.
             }
 
             @Override public void execute() {
                 if (detectedTagCount > 0) {
-                    if (Math.abs(avgTx) > TURRET_DEADBAND_DEG) {
-                        double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                        setTurretTarget(target);
-                    }
-                    lefthoodPID.update(turretAngle());
-                    righthoodPID.update(turretAngle());
+                    setHoodServoPos(getHoodPosFromDistance(avgDistance));
+                    lefthoodPID.update(avgTx);
+                    righthoodPID.update(avgTx);
                 } else {
                     lefthoodPID.stop();
                     righthoodPID.stop();
@@ -326,6 +357,41 @@ public class Case3 extends LinearOpMode {
                 righthood.setPower(0);
             }
         };
+    }
+
+    /** Rotate the turret to a predetermined encoder angle, then stop. */
+    private Command setTurretAngle(double targetDeg) {
+        return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private double errDeg = 999;
+
+            @Override public void start() { timer.reset(); errDeg = 999; }
+
+            @Override public void execute() {
+                errDeg = wrapDeg(targetDeg - turretAngle());
+                double power = Math.abs(errDeg) < TURRET_ANGLE_TOL_DEG ? 0
+                        : clamp(TURRET_ANGLE_SIGN * TURRET_ANGLE_KP * errDeg,
+                        -TURRET_ANGLE_MAX_POWER, TURRET_ANGLE_MAX_POWER);
+                lefthood.setPower(power);
+                righthood.setPower(power);
+            }
+
+            @Override public boolean done() {
+                return Math.abs(errDeg) < TURRET_ANGLE_TOL_DEG
+                        || timer.seconds() > TURRET_ANGLE_TIMEOUT_SECONDS;
+            }
+
+            @Override public void end(EndCondition endCondition) {
+                lefthood.setPower(0);
+                righthood.setPower(0);
+            }
+        };
+    }
+
+    private double wrapDeg(double a) {
+        while (a > 180) a -= 360;
+        while (a < -180) a += 360;
+        return a;
     }
 
     /**
@@ -412,7 +478,7 @@ public class Case3 extends LinearOpMode {
             @Override
             public void start() {
                 intake.setPower(1);
-                transfer.setPower(1);
+                transfer.setPower(-0.5);
             }
 
             @Override
@@ -428,7 +494,7 @@ public class Case3 extends LinearOpMode {
         };
     }
 
-    private Command extendRamp() {
+    private Command extendRamp(double RAMP_EXTEND_MS) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
 
@@ -452,7 +518,7 @@ public class Case3 extends LinearOpMode {
         };
     }
 
-    private Command retractRamp() {
+    private Command retractRamp(double RAMP_RETRACT_MS) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
 
@@ -508,105 +574,126 @@ public class Case3 extends LinearOpMode {
         );
     }
 
-    private Command topFlowerTrip() {
-        return sequential(
-                follow(follower, pathToFlowerApproach()),
-                extendRamp(),
-                deadline(follow(follower, pathToFlower()), intakeElements()),
-                deadline(waitMs(900), intakeElements()),
-                retractRamp(),
-                follow(follower, pathFlowerBack()),
-                follow(follower, pathBackToHive())
-        );
-    }
-
-    private Command partnerFeedIntake() {
-        // Alliance partner places/pushes pollen beside the intake while the
-        // robot holds position at HiveTip2 and intakes.
-        return deadline(waitMs(PARTNER_FEED_MS), intakeElements());
-    }
-
-    private Command otherFlowerTrip() {
-        return sequential(
-                follow(follower, pathDown1()),
-                follow(follower, pathDown2()),
-                extendRamp(),
-                deadline(follow(follower, pathToOtherFlower()), intakeElements()),
-                deadline(waitMs(900), intakeElements()),
-                retractRamp(),
-                follow(follower, pathOtherFlowerBack()),
-                follow(follower, pathToPoint8())
-        );
-    }
-
+    /**
+     * Hold the park pose until the robot is settled in the loading zone.
+     */
     private Command holdPark() {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
 
-            @Override
-            public void start() {
+            @Override public void start() {
                 timer.reset();
                 follower.hold(park);
             }
 
-            @Override
-            public boolean done() {
-                double dist = Math.hypot(park.x() - follower.pose().x(),
-                        park.y() - follower.pose().y());
-                return dist < 2.0 || timer.seconds() > 2.0;
+            @Override public void execute() {
+                follower.hold(park);
+            }
+
+            @Override public boolean done() {
+                double dx = park.x() - follower.pose().x();
+                double dy = park.y() - follower.pose().y();
+                double headingErr = Math.abs(wrapDeg(park.heading() - follower.pose().heading()));
+                boolean arrived = Math.hypot(dx, dy) < 2.0 && headingErr < 5.0;
+                return arrived || timer.seconds() > 2.0;
             }
         };
     }
 
-    private Command autoRoutine() {
+    private Command flowerTrip() {
         return sequential(
-                // TIP 1: shoot preload from start.
-                race(waitUntil(() -> detectedTagCount > 0), waitMs(1200)),
-                shootVolley(),
-
-                // Garden intake along the bottom wall.
-                follow(follower, path1()),
-                deadline(follow(follower, path2()), intakeElements()),
-                deadline(waitMs(500), intakeElements()),
-
-                // Cross to the opposite side via the west lane.
-                follow(follower, pathCross1()),
-                follow(follower, pathCross2()),
-
-                // TIP 2: flower intake, back to HiveTip2, shoot.
-                topFlowerTrip(),
-                shootVolley(),
-
-                // TIP 3: partner feeds pollen beside the robot; intake + shoot.
-                conditional(
-                        () -> autoTimer.seconds() < PARTNER_FEED_CUTOFF_SECONDS,
-                        sequential(
-                                partnerFeedIntake(),
-                                shootVolley()
-                        ),
-                        waitMs(1)
-                ),
-
-                // Other flower, then park. Final shot only if time allows.
-                conditional(
-                        () -> autoTimer.seconds() < OTHER_FLOWER_CUTOFF_SECONDS,
-                        sequential(
-                                otherFlowerTrip(),
-                                conditional(
-                                        () -> autoTimer.seconds() < FINAL_SHOT_CUTOFF_SECONDS,
-                                        shootVolley(),
-                                        waitMs(1)
-                                ),
-                                follow(follower, pathPark()),
-                                holdPark()
-                        ),
-                        sequential(
-                                follow(follower, pathParkFromHive()),
-                                holdPark()
-                        )
-                )
+                deadline(waitMs(700), intakeElements()),
+                deadline(retractRamp(500), intakeElements()),
+                deadline(extendRamp(500), intakeElements()),
+                deadline(retractRamp(2500), intakeElements())
         );
     }
+
+    private boolean teammateTipped = false;
+
+    private Command waitForTeammateTip() {
+        return new BaseCommand() {
+            private boolean baselineRecorded = false;
+
+            @Override public void start() {
+                baselineRecorded = false;
+                teammateTipped = false;
+            }
+
+            @Override public void execute() {
+                if (detectedTagCount > 0) {
+                    if (!baselineRecorded) {
+                        tyBefore = avgTy;
+                        baselineRecorded = true;
+                    } else if ((tyBefore - avgTy) > TIP_TY_DROP) {
+                        teammateTipped = true;
+                    }
+                }
+            }
+
+            @Override public boolean done() {
+                // Ends on the teammate tip, or when 5 s are left on
+                // the clock (then the park guard takes over).
+                return teammateTipped || autoTimer.seconds() > PARK_GUARD_SECONDS;
+            }
+        };
+    }
+
+    private Command tippedSequence() {
+        return sequential(
+                waitForTeammateTip(),
+                conditional(
+                        () -> autoTimer.seconds() < PARK_GUARD_SECONDS,
+                        sequential(
+                                shootVolley(),
+                                follow(follower, path1()),
+                                deadline(extendRamp(3000), follow(follower, pathofFlower())),
+                                flowerTrip(),
+                                follow(follower, pathFlowerBack()),
+                                conditional(
+                                        () -> autoTimer.seconds() < PARK_GUARD_SECONDS,
+                                        shootVolley(),
+                                        waitMs(0)
+                                )
+                        ),
+                        waitMs(0)
+                ),
+                follow(follower, pathPark()),
+                holdPark()
+        );
+    }
+
+    private Command notTippedSequence() {
+        return sequential(
+                shootVolley(),
+                follow(follower, pathPark()),
+                holdPark()
+        );
+    }
+
+    private Command autoRoutine() {
+        return sequential(
+                // 1) Shoot preload, then check our own tip (Case1 opening).
+                recordTyBefore(),
+                aimTurret(),
+                spinUpShooter(TARGET_SHOOT_VELOCITY),
+                shootElements(SHOOT_TIME),
+                waitMs(1000),
+                stopShooter(),
+                checkTip(),
+
+                // 2) Intake from the garden.
+                deadline(gardenIntakeDrive(), intakeElements()),
+                deadline(waitMs(GARDEN_DWELL_MS), intakeElements()),
+                follow(follower, path2()),
+
+                // 3) Our tip landed: wait for the teammate tip, then the
+                //    flower sequence. No tip: shoot the garden pollen
+                //    and park.
+                conditional(() -> hiveTipped, tippedSequence(), notTippedSequence())
+        );
+    }
+
 
     @Override
     public void runOpMode() {

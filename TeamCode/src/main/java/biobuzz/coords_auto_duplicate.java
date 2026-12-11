@@ -155,6 +155,49 @@ public class coords_auto_duplicate extends OpMode {
 
     FtcDashboard dashboard;
 
+    // ---- NEW (duplicate only): SOTM + odometry tracking ----
+    // Red HIVE target points (inches, field frame). The nearer one is
+    // used for odometry distance/bearing.
+    private static final double HIVE1_X = 57.5;
+    private static final double HIVE1_Y = 57.5;
+    private static final double HIVE2_X = 57.5;
+    private static final double HIVE2_Y = 83.5;
+    // Crossing this y flips the turret 180 deg: CCW above, CW below.
+    private static final double FLIP_Y_INCHES = 70.0;
+    // SOTM constants. Flight time t = FLIGHT_B + FLIGHT_A * d (seconds).
+    private static final double SOTM_SIGN = 1.0; // flip to -1 if lead goes the wrong way
+    private static final double SOTM_MAX_SPEED = 14.0; // in/s
+    private static final double SOTM_MIN_SPEED = 3.0; // in/s
+    private static final double SOTM_MAX_LEAD_DEG = 12.0;
+    private static final double FLIGHT_A = 0.0035;
+    private static final double FLIGHT_B = 0.20;
+    // Odometry turret P-control (same gains/sign as the autos' preset).
+    private static final double ODO_TURRET_SIGN = -1.0;
+    private static final double ODO_TURRET_KP = 0.02;
+    private static final double ODO_TURRET_MAX_POWER = 0.7;
+    private static final double ODO_TURRET_TOL_DEG = 3.0;
+
+    boolean sotmEnabled = false;
+    boolean prevX2 = false;
+    double sotmDistance = 0;
+    double sotmOffsetDeg = 0;
+    double sotmAimErrorDeg = 0;
+    double robotSpeedInPerSec = 0;
+    double flightTimeSec = 0;
+    boolean sotmReady = false;
+
+    double robotX = 0;
+    double robotY = 0;
+    double robotHeadingDeg = 0;
+    double odoDistance = 0;
+    double odoBearingDeg = 0;
+    double shootDistance = 0;
+    boolean usingOdoDistance = false;
+    double prevRobotY = 0;
+    boolean flipInitialized = false;
+    boolean turretFlipping = false;
+    double turretFlipTargetDeg = 0;
+
     @Override
     public void init() {
         // ----------------------Set Up------------------------------------------------
@@ -185,26 +228,6 @@ public class coords_auto_duplicate extends OpMode {
         lastAngles2 = hoodvolt.getVoltage() / 3.3 * 360;
         angle2 = lastAngles2;
         hood_start = angle2;
-
-        //---------CHANGE---------------
-        /*
-        BNO055IMU.Parameters parameters = new BNO055IMU.Parameters();
-
-        parameters.mode                = BNO055IMU.SensorMode.IMU;
-        parameters.angleUnit           = BNO055IMU.AngleUnit.RADIANS;
-        parameters.accelUnit           = BNO055IMU.AccelUnit.METERS_PERSEC_PERSEC;
-        parameters.loggingEnabled      = false;
-
-        imu = hardwareMap.get(BNO055IMU.class,"imu");
-
-        imu.initialize(parameters);
-
-         */
-
-        /*
-         * prevtime = getRuntime();
-         * if (getRuntime() - prevtime > 5000)
-         */
 
         BR.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
         BL.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
@@ -240,20 +263,34 @@ public class coords_auto_duplicate extends OpMode {
         pinpoint.update();
         updateLimelight();
         Pose2D pose = pinpoint.getPosition();
+        updateOdometry(pose);
+        updateSotm();
 
         shooteravg = (leftshooterPID.velocity()+rightshooterPID.velocity())/2;
         hood_position = hoodangle()+160;
 
         boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
 
-        targetVelo = tagsVisible ? getVelocityFromDistance(avgDistance) : tuning.targetvelo;
+        // Distance source: Limelight when tags are visible, odometry
+        // (Pinpoint pose to nearest red HIVE point) when blocked/lost.
+        // With SOTM on and tags visible, the virtual (drift-shifted)
+        // distance drives velocity/hood instead.
+        usingOdoDistance = !tagsVisible;
+        if (tagsVisible) {
+            shootDistance = sotmEnabled ? sotmDistance : avgDistance;
+        } else {
+            shootDistance = odoDistance;
+        }
+
+        targetVelo = shootDistance > 0 ? getVelocityFromDistance(shootDistance) : tuning.targetvelo;
         double spinTarget = gamepad2.a ? targetVelo : 0;
         if (Math.abs(spinTarget - lastSpinTarget) > 5) {
             leftshooterPID.setTarget(spinTarget);
             rightshooterPID.setTarget(spinTarget);
             lastSpinTarget = spinTarget;
         }
-        readyToShoot = gamepad2.a && Math.abs(targetVelo - shooteravg) < 50;
+        readyToShoot = gamepad2.a && Math.abs(targetVelo - shooteravg) < 50
+                && (!sotmEnabled || sotmReady);
 
         boolean up = gamepad2.dpad_up;
         if (up && !prevUp) hoodTrim = clamp(hoodTrim + 0.02, -0.15, 0.15);
@@ -262,27 +299,15 @@ public class coords_auto_duplicate extends OpMode {
         if (down && !prevDown) hoodTrim = clamp(hoodTrim - 0.02, -0.15, 0.15);
         prevDown = down;
 
-        if (tagsVisible) {
-            targetHoodPos = clamp(getHoodPosFromDistance(avgDistance) + hoodTrim, 0, 0.7);
+        // SOTM toggle: gamepad2 X (edge-triggered). Off by default.
+        boolean x2 = gamepad2.x;
+        if (x2 && !prevX2) sotmEnabled = !sotmEnabled;
+        prevX2 = x2;
+
+        if (shootDistance > 0) {
+            targetHoodPos = clamp(getHoodPosFromDistance(shootDistance) + hoodTrim, 0, 0.7);
         }
         hoodangle.setPosition(targetHoodPos);
-
-        //old shooterlogic
-        /*
-        if (gamepad2.a){
-            rightshooterPID.setTarget(tuning.targetvelo);
-            leftshooterPID.setTarget(tuning.targetvelo);
-        } else {
-            rightshooterPID.setTarget(0);
-            leftshooterPID.setTarget(0);
-        }
-
-        if (Math.abs(tuning.targetvelo-shooteravg)<150){
-            readyToShoot = true;
-        } else {
-            readyToShoot = false;
-        }
-         */
 
         if (gamepad2.right_trigger>0.1) {
             if (readyToShoot){
@@ -302,34 +327,6 @@ public class coords_auto_duplicate extends OpMode {
             intake.setPower(0);
             transfer.setPower(0);
         }
-/*
-        if (gamepad2.x && !but2Xcheck) {
-            button2X += 1;
-            but2Xcheck = true;
-        }
-
-        if (!gamepad2.x) {
-            but2Xcheck = false;
-        }
-
-        if (but2Xcheck) {
-            if (button2X % 2 == 1) {
-                autohood = false;
-            } else {
-                autohood = true;
-            }
-        }
- */
-
-
-        //use x to switch between the two shooting angles for hood
-        //make it compensate for the angle of the robot so its field centric angle of hood
-        //make velocity of flywheel constant
-
-        //if no hood preset angles, use left joystick x for angle of hood
-
-        //lefthood.setPower(gamepad2.left_stick_x);
-        //righthood.setPower(gamepad2.left_stick_x);
 
         if (gamepad2.right_bumper){
             leftExt.setPower(1);
@@ -342,31 +339,53 @@ public class coords_auto_duplicate extends OpMode {
             rightExt.setPower(0);
         }
 
+        // Turret control priority:
+        // 1) 180-degree flip in progress (y crossed 70) — finish the flip
+        //    unless the Limelight locks on, which takes over immediately.
+        // 2) Tags visible — Limelight lock (with SOTM lead when enabled).
+        // 3) No tags — odometry aim at the nearest red HIVE point.
+        // Manual left stick overrides odometry aim whenever it is moved.
+        boolean manualTurret = Math.abs(gamepad2.left_stick_x) > 0.08;
         if (autohood) {
-            if (llResult != null && llResult.isValid()) {
-                if (detectedTagCount > 0) {
-                    telemetry.addLine("~~~~~~~~~~~~~~~~~~detecting (" + detectedTagCount + " tags)~~~~~~~~~~~~~~~~~~~~~");
-                    telemetry.addData("Avg TX", avgTx);
-                    telemetry.addData("power", lefthood.getPower());
-                    lefthoodPID.update(avgTx);
-                    righthoodPID.update(avgTx);
-                } else {
-                    // Button pressed but target NOT found: Force Stop
-                    telemetry.addLine("!!! TARGET LOST - STOPPING !!!");
-                    // Manual Control
-                    lefthoodPID.stop();
-                    righthoodPID.stop();
-                    lefthood.setPower(gamepad2.left_stick_x);
-                    righthood.setPower(gamepad2.left_stick_x);
-                }
-            } else {
-                // Button pressed but target NOT found: Force Stop
-                telemetry.addLine("!!! TARGET LOST - STOPPING !!!");
-                // Manual Control
+            if (tagsVisible) {
+                turretFlipping = false;
+                telemetry.addLine("~~~~~~~~~~~~~~~~~~detecting (" + detectedTagCount + " tags)~~~~~~~~~~~~~~~~~~~~~");
+                telemetry.addData("Avg TX", avgTx);
+                telemetry.addData("power", lefthood.getPower());
+                double aimTx = sotmEnabled ? avgTx + sotmOffsetDeg : avgTx;
+                lefthoodPID.update(aimTx);
+                righthoodPID.update(aimTx);
+            } else if (manualTurret) {
+                turretFlipping = false;
                 lefthoodPID.stop();
                 righthoodPID.stop();
-                lefthood.setPower(gamepad2.left_stick_x);
-                righthood.setPower(gamepad2.left_stick_x);
+                double stickPower = gamepad2.b ? gamepad2.left_stick_x / 2 : gamepad2.left_stick_x;
+                lefthood.setPower(stickPower);
+                righthood.setPower(stickPower);
+            } else if (turretFlipping) {
+                telemetry.addLine("!!! TURRET FLIP 180 !!!");
+                lefthoodPID.stop();
+                righthoodPID.stop();
+                double err = wrapDeg(turretFlipTargetDeg - turretRelDeg());
+                double power = Math.abs(err) < ODO_TURRET_TOL_DEG ? 0
+                        : clamp(ODO_TURRET_SIGN * ODO_TURRET_KP * err,
+                        -ODO_TURRET_MAX_POWER, ODO_TURRET_MAX_POWER);
+                lefthood.setPower(power);
+                righthood.setPower(power);
+                if (Math.abs(err) < ODO_TURRET_TOL_DEG) {
+                    turretFlipping = false;
+                }
+            } else {
+                telemetry.addLine("!!! NO TAGS - ODOMETRY AIM !!!");
+                lefthoodPID.stop();
+                righthoodPID.stop();
+                double desiredRel = wrapDeg(odoBearingDeg - robotHeadingDeg);
+                double err = wrapDeg(desiredRel - turretRelDeg());
+                double power = Math.abs(err) < ODO_TURRET_TOL_DEG ? 0
+                        : clamp(ODO_TURRET_SIGN * ODO_TURRET_KP * err,
+                        -ODO_TURRET_MAX_POWER, ODO_TURRET_MAX_POWER);
+                lefthood.setPower(power);
+                righthood.setPower(power);
             }
         } else {
             lefthoodPID.stop();
@@ -406,10 +425,10 @@ public class coords_auto_duplicate extends OpMode {
 
 
         //CHANGE ROTATION TO BE CONTROLLED BY GAMEPAD 2
-        if (gamepad1.right_trigger>0.1)
+        if (gamepad1.right_trigger>0.1) {
             rot *= 0.5;
-        if (gamepad1.right_trigger>0.1)
             mag *= 0.5;
+        }
 
 
         if (gamepad1.left_stick_y != 0 || gamepad1.right_stick_x != 0 || gamepad1.left_stick_x != 0 || rot != 0) {
@@ -445,6 +464,19 @@ public class coords_auto_duplicate extends OpMode {
         telemetry.addData("intake velocity", intake.getVelocity());
         telemetry.addData("transfer velocity", transfer.getVelocity());
         telemetry.addData("robot angle", fieldangle());
+
+        telemetry.addLine("SOTM + Odometry (duplicate)");
+        telemetry.addData("SOTM enabled", sotmEnabled);
+        telemetry.addData("Robot X (in)", robotX);
+        telemetry.addData("Robot Y (in)", robotY);
+        telemetry.addData("Odo distance", odoDistance);
+        telemetry.addData("Shoot distance", shootDistance);
+        telemetry.addData("Using odo distance", usingOdoDistance);
+        telemetry.addData("Robot speed (in/s)", robotSpeedInPerSec);
+        telemetry.addData("SOTM offset deg", sotmOffsetDeg);
+        telemetry.addData("SOTM aim error", sotmAimErrorDeg);
+        telemetry.addData("SOTM ready", sotmReady);
+        telemetry.addData("Turret flipping", turretFlipping);
 
 
         telemetry.addLine("");
@@ -512,6 +544,103 @@ public class coords_auto_duplicate extends OpMode {
         lastAngles2 = angles;
 
         return angle2;
+    }
+
+    /** Turret angle relative to its init position, in degrees. */
+    private double turretRelDeg() {
+        return hoodangle() - hood_start;
+    }
+
+    private double wrapDeg(double a) {
+        while (a > 180) a -= 360;
+        while (a < -180) a += 360;
+        return a;
+    }
+
+    /**
+     * Pinpoint odometry: robot pose in inches, distance and bearing to
+     * the nearer red HIVE point, and the y = 70 turret-flip trigger.
+     * Crossing above 70 in starts a 180 deg CCW flip; crossing below
+     * starts a 180 deg CW flip. The Limelight lock overrides the flip
+     * the moment tags are visible.
+     */
+    private void updateOdometry(Pose2D pose) {
+        robotX = pose.getX(DistanceUnit.INCH);
+        robotY = pose.getY(DistanceUnit.INCH);
+        robotHeadingDeg = pose.getHeading(AngleUnit.DEGREES);
+
+        double d1 = Math.hypot(HIVE1_X - robotX, HIVE1_Y - robotY);
+        double d2 = Math.hypot(HIVE2_X - robotX, HIVE2_Y - robotY);
+        double targetX = d1 <= d2 ? HIVE1_X : HIVE2_X;
+        double targetY = d1 <= d2 ? HIVE1_Y : HIVE2_Y;
+        odoDistance = Math.min(d1, d2);
+        odoBearingDeg = Math.toDegrees(Math.atan2(targetY - robotY, targetX - robotX));
+
+        if (!flipInitialized) {
+            prevRobotY = robotY;
+            flipInitialized = true;
+            return;
+        }
+        if (prevRobotY <= FLIP_Y_INCHES && robotY > FLIP_Y_INCHES) {
+            // Crossed into y > 70: flip 180 counterclockwise.
+            turretFlipTargetDeg = turretRelDeg() + 180;
+            turretFlipping = true;
+        } else if (prevRobotY >= FLIP_Y_INCHES && robotY < FLIP_Y_INCHES) {
+            // Crossed into y < 70: flip 180 clockwise.
+            turretFlipTargetDeg = turretRelDeg() - 180;
+            turretFlipping = true;
+        }
+        prevRobotY = robotY;
+    }
+
+    /**
+     * Shooting on the move: the ball inherits the robot's velocity, so
+     * during its flight time it drifts by velocity * flightTime. Aim
+     * and spin for the virtual target shifted opposite the drift.
+     * Only active with tags visible; sotmReady gates feeding.
+     */
+    private void updateSotm() {
+        // This driver version has no getVelocity(); getVelX/getVelY are
+        // robot-frame mm/s (X forward, Y strafe). Rotate into the field
+        // frame with the current heading. If the strafe sign test
+        // fails, negate vyRobot.
+        double vxRobot = pinpoint.getVelX(DistanceUnit.INCH);
+        double vyRobot = pinpoint.getVelY(DistanceUnit.INCH);
+        double headingRad = Math.toRadians(robotHeadingDeg);
+        double vx = vxRobot * Math.cos(headingRad) - vyRobot * Math.sin(headingRad);
+        double vy = vxRobot * Math.sin(headingRad) + vyRobot * Math.cos(headingRad);
+        robotSpeedInPerSec = Math.hypot(vx, vy);
+
+        boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
+        if (!tagsVisible) {
+            sotmDistance = avgDistance;
+            sotmOffsetDeg = 0;
+            sotmAimErrorDeg = avgTx;
+            sotmReady = false;
+            return;
+        }
+
+        // Line of sight to the target in the field frame.
+        double losDeg = robotHeadingDeg + turretRelDeg() + avgTx;
+        double losRad = Math.toRadians(losDeg);
+        // Split field velocity into toward-target and rightward parts.
+        double vToward = vx * Math.cos(losRad) + vy * Math.sin(losRad);
+        double vRight = -vx * Math.sin(losRad) + vy * Math.cos(losRad);
+
+        flightTimeSec = FLIGHT_B + FLIGHT_A * avgDistance;
+        double forward = avgDistance - vToward * flightTimeSec;
+        double right = -vRight * flightTimeSec;
+        sotmDistance = Math.hypot(forward, right);
+        sotmOffsetDeg = SOTM_SIGN * clamp(Math.toDegrees(Math.atan2(right, forward)),
+                -SOTM_MAX_LEAD_DEG, SOTM_MAX_LEAD_DEG);
+        if (robotSpeedInPerSec < SOTM_MIN_SPEED) {
+            sotmOffsetDeg = 0;
+            sotmDistance = avgDistance;
+        }
+        sotmAimErrorDeg = avgTx + sotmOffsetDeg;
+        sotmReady = robotSpeedInPerSec <= SOTM_MAX_SPEED
+                && Math.abs(sotmAimErrorDeg) < 3.0
+                && sotmDistance >= 24 && sotmDistance <= 132;
     }
 
 

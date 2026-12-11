@@ -3,9 +3,7 @@ package pedro_example;
 import static com.pedropathing.api.Paths.line;
 import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.commands.Commands.waitMs;
-import static com.pedropathing.ivy.commands.Commands.waitUntil;
 import static com.pedropathing.ivy.groups.Groups.deadline;
-import static com.pedropathing.ivy.groups.Groups.race;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 import static com.pedropathing.ivy.commands.Commands.conditional;
@@ -69,9 +67,9 @@ public class Case2 extends LinearOpMode {
     // CR servos have no position feedback here, so extend/retract are timed.
     // Measure full travel on the bench and set these times to reach the stops
     // without stalling hard against them.
-    private static final double RAMP_POWER = 1.0; // Ethan Case1 value; sign/time unmeasured
-    private static final long RAMP_EXTEND_MS = 300; // Ethan Case1 value; measure full travel
-    private static final long RAMP_RETRACT_MS = 300; // Ethan Case1 value; measure full travel
+    private static final double RAMP_POWER = -1.0;
+    private static final long RAMP_EXTEND_MS = 3000;
+    private static final long RAMP_RETRACT_MS = 3000;
 
     // Limelight
     private double avgTx = 0;
@@ -84,6 +82,11 @@ public class Case2 extends LinearOpMode {
     private static final double TIP_TY_DROP = 5.0; // degrees — MEASURE THIS on the bench
     private static final int[] TARGET_TAG_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
 
+    // Case2 waits for the teammate to tip the HIVE before running its
+    // sequence. If no tip is detected within this window, the robot
+    // tunnels to the other side, shoots, returns, and parks.
+    private static final double TEAMMATE_TIP_WAIT_SECONDS = 15.0;
+
     // Turret (same hardware as TeleOp: the two hood CR servos + the encoder)
     private CRServo lefthood;
     private CRServo righthood;
@@ -95,11 +98,8 @@ public class Case2 extends LinearOpMode {
     private double turretAngleDeg = 0;
     private double lastAimTarget = Double.NaN;
 
-    // Auto clock for the second-flower time gate (AUTO is 30 s).
+    // Auto clock (AUTO is 30 s).
     private final ElapsedTime autoTimer = new ElapsedTime();
-    private static final double TEAMMATE_TIP_WAIT_SECONDS = 15.0;
-    private static final double HIVE_CENTER_X = 72.0;
-    private static final double HIVE_CENTER_Y = 72.0;
 
     private static final double TURRET_DEADBAND_DEG = 2.0;
     private static final double TURRET_MIN_ANGLE = -170; // degrees from the init position
@@ -108,36 +108,36 @@ public class Case2 extends LinearOpMode {
     private static final double TURRET_TX_SIGN = 1.0; // Dec 8 bench: -1 turned the wrong way
     private static final double SHOOT_TIME = 3.0;
 
-    // Poses (Ethan Case2). Top flower center x = 72 + 23.392 = 95.392 on the
-    // top wall — FIELD-VERIFY flower x and approach clearance.
-    private final Pose startPose = p.of(59.83, 132.536, 180);
-    private final Pose flowerApproach = p.of(47, 118.03, 90);
-    private final Pose flowerPose = p.of(95.392, 124, 90);
+    // Predetermined turret angle at otherSidePose (encoder degrees, 0 =
+    // turret position at init, which is the manually pre-turned start
+    // position). Derived: HIVE bearing from otherSidePose is 117.1 deg,
+    // robot heading there is 180, so turret rel = -62.9. Confirm against
+    // "Turret angle" telemetry when manually aimed at the HIVE from
+    // otherSidePose and adjust this number to match.
+    private static final double TURRET_ANGLE_SIGN = -1.0; // flip to +1 if turret rotates away from target
+    private static final double TURRET_ANGLE_KP = 0.02;
+    private static final double TURRET_ANGLE_MAX_POWER = 0.7;
+    private static final double TURRET_ANGLE_TOL_DEG = 3.0;
+    private static final double TURRET_ANGLE_TIMEOUT_SECONDS = 2.5;
+
+    // Poses
+    // Against the north wall: 18-in robot center 9 in from the wall.
+    private final Pose startPose = p.of(59.83, 135, 180);
+    // Case1's exact flower pose (top red flower).
+    private final Pose Flower = p.of(47, 127.5, 90);
     private final Pose pose1Prob = p.of(10.05, 132.36, 180);
     private final Pose controlPose = p.of(58.98, 114.86, 180);
     private final Pose pose2Prob = p.of(10.05, 114.8, 180);
+    // Park heading 0 so field-centric TeleOp starts aligned.
     private final Pose park = p.of(10.05, 114.8, 0);
-    // Tunnel route under the HIVE center (x = 72) to the far side.
-    // otherSidePose is the point-symmetric mirror of Case1 HiveTip2.
-    // FIELD-VERIFY tunnel alignment/clearance and otherSidePose.
-    private final Pose tunnelIn = p.of(72, 108, -90);
-    private final Pose tunnelOut = p.of(72, 36, -90);
-    private final Pose otherSidePose = p.of(100.77, 15.76, 180);
+    // Tunnel poses — FIELD-VERIFY alignment and clearance.
 
-    private Path pathToFlowerApproach() { return line(startPose, flowerApproach).linear(startPose, flowerApproach); }
-    private Path pathToFlower() { return line(flowerApproach, flowerPose).linear(flowerApproach, flowerPose); }
-    private Path pathFlowerBack() { return line(flowerPose, flowerApproach).linear(flowerPose, flowerApproach); }
-    private Path pathBackToStart() { return line(flowerApproach, startPose).linear(flowerApproach, startPose); }
+    private Path path6() { return line(startPose, Flower).linear(startPose, Flower); }
+    private Path path7() { return line(Flower, startPose).linear(Flower, startPose); }
     private Path path1() { return line(startPose, pose1Prob).linear(startPose, pose1Prob); }
     private Path path2() { return line(pose1Prob, controlPose).linear(pose1Prob, controlPose); }
     private Path path3() { return line(controlPose, pose2Prob).linear(controlPose, pose2Prob); }
     private Path pathPark() { return line(startPose, park).linear(startPose, park); }
-    private Path pathTunnel1() { return line(startPose, tunnelIn).linear(startPose, tunnelIn); }
-    private Path pathTunnel2() { return line(tunnelIn, tunnelOut).linear(tunnelIn, tunnelOut); }
-    private Path pathTunnel3() { return line(tunnelOut, otherSidePose).linear(tunnelOut, otherSidePose); }
-    private Path pathTunnelBack1() { return line(otherSidePose, tunnelOut).linear(otherSidePose, tunnelOut); }
-    private Path pathTunnelBack2() { return line(tunnelOut, tunnelIn).linear(tunnelOut, tunnelIn); }
-    private Path pathTunnelToPark() { return line(tunnelIn, park).linear(tunnelIn, park); }
 
     /**
      * Base Ivy Command implementation with sensible defaults.
@@ -170,15 +170,6 @@ public class Case2 extends LinearOpMode {
         return turretAngleDeg;
     }
 
-    private void setTurretTarget(double target) {
-        // CRservoPID.setTarget() resets I/D, so only re-send on a real change.
-        if (Double.isNaN(lastAimTarget) || Math.abs(target - lastAimTarget) > 1.0) {
-            lefthoodPID.setTarget(target);
-            righthoodPID.setTarget(target);
-            lastAimTarget = target;
-        }
-    }
-
     private double clamp(double value, double min, double max) {
         return Math.min(Math.max(value, min), max);
     }
@@ -186,7 +177,7 @@ public class Case2 extends LinearOpMode {
     private void setHoodServoPos(double physicalPos) {
         // hoodServo uses scaleRange(0, 0.7), so setPosition takes 0-1 input
         // while getHoodPosFromDistance returns physical servo position 0.0-0.7.
-        hoodServo.setPosition(clamp(physicalPos / 0.7, 0, 1));
+        hoodServo.setPosition(clamp(physicalPos, 0, 1));
     }
 
     private void applyShooterTargets(double fallbackRPM, boolean force) {
@@ -208,13 +199,20 @@ public class Case2 extends LinearOpMode {
         return 15.35684 * Math.pow(ta, -1.0311);
     }
 
-    public double getVelocityFromDistance(double d) {
-
-        return 444.64617 * Math.pow(0.100664, d);
+    public double getVelocityFromDistance(double d){
+        if (d<=50) {
+            return 612.919 - 0.138411 * d + 0.04 * d * d;
+        } else {
+            return (d/4)+695;
+        }
+        //return 444.64617*Math.pow(d, 0.100664);
     }
 
-    public double getHoodPosFromDistance(double d) {
-        return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7);
+    public double getHoodPosFromDistance(double d){
+
+        return clamp(0.304788 + 0.00965501 * d + -0.0000258613 * d * d, 0, 0.7);
+
+        //return clamp(0.284045 * Math.pow(1.00724, d), 0, 0.7); // not sure if this is the new or old one
     }
 
     private void updateLimelight() {
@@ -257,27 +255,37 @@ public class Case2 extends LinearOpMode {
         }
     }
 
-    private Command recordTyBefore() {
+    /**
+     * Wait for the teammate to shoot and tip the HIVE. Records the ty
+     * baseline the first time tags are visible, then watches for the ty
+     * drop that means the HIVE rotated. Ends when tipped, or after
+     * TEAMMATE_TIP_WAIT_SECONDS with hiveTipped still false.
+     */
+    private Command waitForTeammateTip() {
         return new BaseCommand() {
-            @Override public void start() {
-                if (detectedTagCount > 0) tyBefore = avgTy;
-            }
-            @Override public boolean done() { return true; }
-        };
-    }
+            private final ElapsedTime timer = new ElapsedTime();
+            private boolean baselineRecorded = false;
 
-    private Command checkTip() {
-        return new BaseCommand() {
             @Override public void start() {
-                // The HIVE rotates ~30 deg when it tips, so the tags' ty
-                // drops. Compare against the pre-volley ty recorded by
-                // recordTyBefore(). No tags visible -> no measurement, so
-                // default to "not tipped" and shoot volley 2. A lost tag
-                // is NOT a tip.
-                hiveTipped = detectedTagCount > 0
-                        && (tyBefore - avgTy) > TIP_TY_DROP;
+                timer.reset();
+                baselineRecorded = false;
+                hiveTipped = false;
             }
-            @Override public boolean done() { return true; }
+
+            @Override public void execute() {
+                if (detectedTagCount > 0) {
+                    if (!baselineRecorded) {
+                        tyBefore = avgTy;
+                        baselineRecorded = true;
+                    } else if ((tyBefore - avgTy) > TIP_TY_DROP) {
+                        hiveTipped = true;
+                    }
+                }
+            }
+
+            @Override public boolean done() {
+                return hiveTipped || timer.seconds() > TEAMMATE_TIP_WAIT_SECONDS;
+            }
         };
     }
 
@@ -288,21 +296,17 @@ public class Case2 extends LinearOpMode {
             @Override
             public void start() {
                 timer.reset();
-                // Tag's absolute angle = current turret angle + tx.
-                // TURRET_TX_SIGN flips the aim if the turret turns away.
-                lastAimTarget = Double.NaN;
-                double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                setTurretTarget(target);
+                // TeleOp-identical: setTarget() is never called. The
+                // CRservoPID target stays at its default 0, so
+                // update(avgTx) drives avgTx -> 0 exactly as in
+                // coords_auto.
             }
 
             @Override public void execute() {
                 if (detectedTagCount > 0) {
-                    if (Math.abs(avgTx) > TURRET_DEADBAND_DEG) {
-                        double target = clamp(turretAngle() + TURRET_TX_SIGN * avgTx, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                        setTurretTarget(target);
-                    }
-                    lefthoodPID.update(turretAngle());
-                    righthoodPID.update(turretAngle());
+                    setHoodServoPos(getHoodPosFromDistance(avgDistance));
+                    lefthoodPID.update(avgTx);
+                    righthoodPID.update(avgTx);
                 } else {
                     lefthoodPID.stop();
                     righthoodPID.stop();
@@ -325,6 +329,41 @@ public class Case2 extends LinearOpMode {
                 righthood.setPower(0);
             }
         };
+    }
+
+    /** Rotate the turret to a predetermined encoder angle, then stop. */
+    private Command setTurretAngle(double targetDeg) {
+        return new BaseCommand() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private double errDeg = 999;
+
+            @Override public void start() { timer.reset(); errDeg = 999; }
+
+            @Override public void execute() {
+                errDeg = wrapDeg(targetDeg - turretAngle());
+                double power = Math.abs(errDeg) < TURRET_ANGLE_TOL_DEG ? 0
+                        : clamp(TURRET_ANGLE_SIGN * TURRET_ANGLE_KP * errDeg,
+                        -TURRET_ANGLE_MAX_POWER, TURRET_ANGLE_MAX_POWER);
+                lefthood.setPower(power);
+                righthood.setPower(power);
+            }
+
+            @Override public boolean done() {
+                return Math.abs(errDeg) < TURRET_ANGLE_TOL_DEG
+                        || timer.seconds() > TURRET_ANGLE_TIMEOUT_SECONDS;
+            }
+
+            @Override public void end(EndCondition endCondition) {
+                lefthood.setPower(0);
+                righthood.setPower(0);
+            }
+        };
+    }
+
+    private double wrapDeg(double a) {
+        while (a > 180) a -= 360;
+        while (a < -180) a += 360;
+        return a;
     }
 
     /**
@@ -411,7 +450,7 @@ public class Case2 extends LinearOpMode {
             @Override
             public void start() {
                 intake.setPower(1);
-                transfer.setPower(1);
+                transfer.setPower(-0.5);
             }
 
             @Override
@@ -427,7 +466,7 @@ public class Case2 extends LinearOpMode {
         };
     }
 
-    private Command extendRamp() {
+    private Command extendRamp(double RAMP_EXTEND_MS) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
 
@@ -451,7 +490,7 @@ public class Case2 extends LinearOpMode {
         };
     }
 
-    private Command retractRamp() {
+    private Command retractRamp(double RAMP_RETRACT_MS) {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
 
@@ -507,155 +546,73 @@ public class Case2 extends LinearOpMode {
         );
     }
 
-    private Command waitForTeammateTip() {
-        return new BaseCommand() {
-            private final ElapsedTime timer = new ElapsedTime();
-            private boolean baselineSet = false;
-
-            @Override
-            public void start() {
-                timer.reset();
-                hiveTipped = false;
-                if (detectedTagCount > 0) {
-                    tyBefore = avgTy;
-                    baselineSet = true;
-                }
-            }
-
-            @Override
-            public void execute() {
-                if (!baselineSet && detectedTagCount > 0) {
-                    tyBefore = avgTy;
-                    baselineSet = true;
-                    return;
-                }
-                // HIVE state change = ty jump in either direction. If bench
-                // data shows our-side-up has one specific sign, restrict this
-                // to that signed comparison.
-                if (baselineSet && detectedTagCount > 0
-                        && Math.abs(avgTy - tyBefore) > TIP_TY_DROP) {
-                    hiveTipped = true;
-                }
-            }
-
-            @Override
-            public boolean done() {
-                return hiveTipped || timer.seconds() > TEAMMATE_TIP_WAIT_SECONDS;
-            }
-        };
-    }
-
-    private Command preAimToHive() {
-        return new BaseCommand() {
-            private final ElapsedTime timer = new ElapsedTime();
-            private double target;
-
-            @Override
-            public void start() {
-                timer.reset();
-                double bearingDeg = Math.toDegrees(Math.atan2(
-                        HIVE_CENTER_Y - follower.pose().y(),
-                        HIVE_CENTER_X - follower.pose().x()));
-                double robotHeadingDeg = Math.toDegrees(follower.pose().heading());
-                double rel = bearingDeg - robotHeadingDeg;
-                while (rel > 180) rel -= 360;
-                while (rel < -180) rel += 360;
-                target = clamp(turretAngle() + rel, TURRET_MIN_ANGLE, TURRET_MAX_ANGLE);
-                lastAimTarget = Double.NaN;
-                setTurretTarget(target);
-            }
-
-            @Override
-            public void execute() {
-                lefthoodPID.update(turretAngle());
-                righthoodPID.update(turretAngle());
-            }
-
-            @Override
-            public boolean done() {
-                return Math.abs(target - turretAngle()) < 3.0
-                        || timer.seconds() > AIM_TIMEOUT_SECONDS;
-            }
-
-            @Override
-            public void end(EndCondition endCondition) {
-                lefthoodPID.stop();
-                righthoodPID.stop();
-                lefthood.setPower(0);
-                righthood.setPower(0);
-            }
-        };
-    }
-
-    private Command flowerIntakeTrip() {
-        return sequential(
-                follow(follower, pathToFlowerApproach()),
-                extendRamp(),
-                deadline(follow(follower, pathToFlower()), intakeElements()),
-                deadline(waitMs(900), intakeElements()),
-                retractRamp(),
-                follow(follower, pathFlowerBack()),
-                follow(follower, pathBackToStart())
-        );
-    }
-
+    /**
+     * Hold the park pose until the robot is settled at heading 0, so
+     * field-centric TeleOp starts aligned.
+     */
     private Command holdPark() {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
 
-            @Override
-            public void start() {
+            @Override public void start() {
                 timer.reset();
                 follower.hold(park);
             }
 
-            @Override
-            public boolean done() {
-                double dist = Math.hypot(park.x() - follower.pose().x(),
-                        park.y() - follower.pose().y());
-                double headingErr = Math.abs(Math.toDegrees(follower.pose().heading())
-                        - Math.toDegrees(park.heading()));
-                while (headingErr > 180) headingErr = Math.abs(headingErr - 360);
-                return (dist < 2.0 && headingErr < 5.0) || timer.seconds() > 2.0;
+            @Override public void execute() {
+                follower.hold(park);
+            }
+
+            @Override public boolean done() {
+                double dx = park.x() - follower.pose().x();
+                double dy = park.y() - follower.pose().y();
+                double headingErr = Math.abs(wrapDeg(park.heading() - follower.pose().heading()));
+                boolean arrived = Math.hypot(dx, dy) < 2.0 && headingErr < 5.0;
+                return arrived || timer.seconds() > 2.0;
             }
         };
     }
 
+    private Command flowerTrip() {
+        return sequential(
+                deadline(extendRamp(3000), follow(follower, path6())),
+                deadline(waitMs(700), intakeElements()),
+                deadline(retractRamp(500), intakeElements()),
+                deadline(extendRamp(500), intakeElements()),
+                deadline(retractRamp(2500), intakeElements()),
+                follow(follower, path7()),
+                aimTurret(),
+                shootVolley()
+        );
+    }
+
+    private Command tippedSequence() {
+        return sequential(
+                // Turret was manually turned to the HIVE before auto
+                // initiation, so aimTurret only trims.
+                shootVolley(),
+                flowerTrip(),
+                // Sweep the two likely pollen zones. Intake stays off on
+                // path3 so auto cannot end controlling more than 4
+                // elements; pose2Prob becomes TeleOp start positioning.
+                deadline(follow(follower, path1()), intakeElements()),
+                deadline(follow(follower, path2()), intakeElements()),
+                follow(follower, path3()),
+                holdPark()
+        );
+    }
+
+    private Command parkSequence() {
+        return sequential(
+                follow(follower, pathPark()),
+                holdPark()
+        );
+    }
+
     private Command autoRoutine() {
         return sequential(
-                // Turret is manually turned to the HIVE before auto starts.
-                // Wait for the teammate to tip the HIVE (ty jump), max 15 s.
                 waitForTeammateTip(),
-
-                conditional(
-                        () -> hiveTipped,
-                        sequential(
-                                // HIVE is up on our side: run our sequence.
-                                shootVolley(),
-                                flowerIntakeTrip(),
-                                shootVolley(),
-                                deadline(follow(follower, path1()), intakeElements()),
-                                follow(follower, path2()),
-                                // Second zone: teleop start positioning, intake
-                                // off so auto cannot end controlling >4 elements.
-                                follow(follower, path3()),
-                                holdPark()
-                        ),
-                        sequential(
-                                // No tip in 15 s: tunnel to the other side,
-                                // shoot, tunnel back, park.
-                                follow(follower, pathTunnel1()),
-                                follow(follower, pathTunnel2()),
-                                follow(follower, pathTunnel3()),
-                                preAimToHive(),
-                                race(waitUntil(() -> detectedTagCount > 0), waitMs(1500)),
-                                shootVolley(),
-                                follow(follower, pathTunnelBack1()),
-                                follow(follower, pathTunnelBack2()),
-                                follow(follower, pathTunnelToPark()),
-                                holdPark()
-                        )
-                )
+                conditional(() -> hiveTipped, tippedSequence(), parkSequence())
         );
     }
 
