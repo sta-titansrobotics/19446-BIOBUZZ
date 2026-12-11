@@ -210,18 +210,8 @@ public class Case3 extends LinearOpMode {
     }
 
     public double getVelocityFromDistance(double d) {
-        double quad = 612 - 0.13 * d + 0.04 * d * d;
-        double cubic = 456.30763 + 13.72828 * d - 0.24525 * d * d + 0.00144357 * d * d * d;
 
-        if (d <= 50) {
-            return quad;
-        }
-        if (d >= 84) {
-            return cubic;
-        }
-
-        double u = d - 50;
-        return 705.5 + 3.87 * u - 0.2428041367 * u * u + 0.0045341554 * u * u * u;
+        return 444.64617 * Math.pow(0.100664, d);
     }
 
     public double getHoodPosFromDistance(double d) {

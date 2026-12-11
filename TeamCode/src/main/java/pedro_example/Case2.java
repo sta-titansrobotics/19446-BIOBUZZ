@@ -111,7 +111,7 @@ public class Case2 extends LinearOpMode {
     // Poses (Ethan Case2). Top flower center x = 72 + 23.392 = 95.392 on the
     // top wall — FIELD-VERIFY flower x and approach clearance.
     private final Pose startPose = p.of(59.83, 132.536, 180);
-    private final Pose flowerApproach = p.of(95.392, 108, 90);
+    private final Pose flowerApproach = p.of(47, 118.03, 90);
     private final Pose flowerPose = p.of(95.392, 124, 90);
     private final Pose pose1Prob = p.of(10.05, 132.36, 180);
     private final Pose controlPose = p.of(58.98, 114.86, 180);
@@ -209,18 +209,8 @@ public class Case2 extends LinearOpMode {
     }
 
     public double getVelocityFromDistance(double d) {
-        double quad = 612 - 0.13 * d + 0.04 * d * d;
-        double cubic = 456.30763 + 13.72828 * d - 0.24525 * d * d + 0.00144357 * d * d * d;
 
-        if (d <= 50) {
-            return quad;
-        }
-        if (d >= 84) {
-            return cubic;
-        }
-
-        double u = d - 50;
-        return 705.5 + 3.87 * u - 0.2428041367 * u * u + 0.0045341554 * u * u * u;
+        return 444.64617 * Math.pow(0.100664, d);
     }
 
     public double getHoodPosFromDistance(double d) {

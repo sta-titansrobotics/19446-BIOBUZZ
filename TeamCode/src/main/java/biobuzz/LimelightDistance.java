@@ -7,6 +7,8 @@ import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.AnalogInput;
+import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
@@ -19,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import biobuzz.subsystems.CRservoPID;
 import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
 
@@ -52,7 +55,8 @@ import biobuzz.tuning;
  * Flywheels run through the same VelocityPID + tuning gains as coords_auto,
  * so the speeds fitted here are the speeds TeleOp will actually hold.
  *
- * Scope: distance, flywheel speed, and hood position only. This OpMode does
+ * Scope: distance, flywheel speed, hood position, and turret auto-aim
+ * (added Dec 10, 2026 at Ethan's request). This OpMode does
  * not set or emulate a test voltage. VelocityPID still receives
  * tuning.voltagecomp from the tuning class, but LimelightDistance does not
  * read battery voltage or display voltage telemetry.
@@ -62,6 +66,13 @@ import biobuzz.tuning;
  * left trigger = intake in / transfer hold, B = outtake (coords_auto uses Y;
  * bench Y toggles RPM manual/predicted), X = hood curve/manual toggle,
  * dpad up/down = hoodTrim +-0.02 in curve mode, manual hood +-0.02 in manual mode.
+ * Turret: auto-aim ON by default, coords_auto form update(avgTx)
+ * (robot-proven; the setTarget position form aimed the wrong way with
+ * tuning's negative hood gains). Aims whenever HIVE tags are visible;
+ * left bumper toggles aim on/off; with aim off, left stick x drives the
+ * turret manually (deadbanded). Feed requires at-speed AND aimed
+ * (|Avg TX| < 3 deg) while aim is on, so shot groups are not wasted
+ * on misaimed feeds.
  */
 @Config
 @TeleOp
@@ -74,6 +85,27 @@ public class LimelightDistance extends OpMode {
     private VelocityPID rightshooterPID;
     private DcMotorEx intake;
     private DcMotorEx transfer;
+    private CRServo lefthood;
+    private CRServo righthood;
+    private CRservoPID lefthoodPID;
+    private CRservoPID righthoodPID;
+    private AnalogInput hoodvolt;
+
+    // Turret auto-aim state (same math as coords_auto's fixed aim block).
+    private double avgTx = 0;
+    private double avgTy = 0;
+    private int detectedTagCount = 0;
+    private double lastAngles2;
+    private double angle2;
+    private double hoodStart;
+    private double turretNow = 0;
+    private boolean turretTargetSet = false;
+    private double turretTargetDeg = 0;
+    private boolean aimEnabled = true;
+    private boolean aimed = false;
+    private boolean prevLB;
+    private boolean prevAimActive = false;
+    private boolean prevAimed = false;
 
     private double distance;
     private double avgAreaPct;   // tuning input: avg per-fiducial area x100 (matches coords_auto)
@@ -124,6 +156,17 @@ public class LimelightDistance extends OpMode {
     public static double MANUAL_HOOD_POS = -1;  // >=0 = fixed hood position from Dashboard, -1 = off
     public static double HOOD_SERVO_MIN = 0.0;
     public static double HOOD_SERVO_MAX = 0.7;
+    // Turret aim: refresh target when |Avg TX| exceeds the deadband.
+    public static double AIM_DEADBAND_DEG = 2.0;
+    public static double AIM_FEED_GATE_DEG = 3.0;
+    public static double TURRET_MIN_ANGLE = -170;
+    public static double TURRET_MAX_ANGLE = 170;
+    // Aim tuning (Dashboard-editable). Defaults = exact coords_auto behavior:
+    // update(avgTx) with CRservoPID target 0 drives avgTx -> 0.
+    // TURRET_TX_SIGN: flip to -1 only if |Avg TX| grows when aiming.
+    // TURRET_ZERO_OFFSET_DEG: settled Avg TX when the turret stops off-center.
+    public static double TURRET_TX_SIGN = 1.0;
+    public static double TURRET_ZERO_OFFSET_DEG = 0.0;
 
     @Override
     public void init(){
@@ -142,6 +185,16 @@ public class LimelightDistance extends OpMode {
         intake = hardwareMap.get(DcMotorEx.class, "intake");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
         intake.setDirection(DcMotor.Direction.REVERSE);   // matches coords_auto
+
+        // Turret auto-aim hardware (same names/gains as coords_auto).
+        lefthood = hardwareMap.get(CRServo.class, "lefthood");
+        righthood = hardwareMap.get(CRServo.class, "righthood");
+        lefthoodPID = new CRservoPID(hardwareMap, "lefthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
+        righthoodPID = new CRservoPID(hardwareMap, "righthood", DcMotorEx.Direction.FORWARD, tuning.hoodkp, tuning.hoodki, tuning.hoodkd);
+        hoodvolt = hardwareMap.get(AnalogInput.class, "encoder");
+        lastAngles2 = hoodvolt.getVoltage() / 3.3 * 360;
+        angle2 = lastAngles2;
+        hoodStart = angle2;
     }
 
     @Override
@@ -174,6 +227,9 @@ public class LimelightDistance extends OpMode {
         boolean y = gamepad2.y;
         if (y && !prevY) rpmManual = !rpmManual;
         prevY = y;
+        boolean lb = gamepad2.left_bumper;
+        if (lb && !prevLB) aimEnabled = !aimEnabled;
+        prevLB = lb;
         rpmMode = rpmManual ? "MANUAL" : "PREDICTED";
 
         LLResult llResult = limelight3A.getLatestResult();
@@ -183,16 +239,25 @@ public class LimelightDistance extends OpMode {
             // exactly as coords_auto does — so the distance fit made here
             // transfers to TeleOp/auto without an offset.
             double sumArea = 0;
+            double sumTx = 0;
+            double sumTy = 0;
             Set<Integer> seen = new HashSet<>();
             List<LLResultTypes.FiducialResult> fiducials = llResult.getFiducialResults();
             for (LLResultTypes.FiducialResult f : fiducials) {
                 int id = f.getFiducialId();
                 boolean target = false;
                 for (int t : targetTagIds) if (t == id) target = true;
-                if (target && seen.add(id)) sumArea += f.getTargetArea();
+                if (target && seen.add(id)) {
+                    sumArea += f.getTargetArea();
+                    sumTx += f.getTargetXDegrees();
+                    sumTy += f.getTargetYDegrees();
+                }
             }
             valid = !seen.isEmpty();
+            detectedTagCount = seen.size();
             if (valid) {
+                avgTx = sumTx / seen.size();
+                avgTy = sumTy / seen.size();
                 avgAreaPct = sumArea / seen.size() * 100.0;
                 distance = getDistanceFromTag(avgAreaPct);
                 curveRPM = getVelocityFromDistance(distance);
@@ -201,6 +266,9 @@ public class LimelightDistance extends OpMode {
             }
         }
         if (!valid) {
+            detectedTagCount = 0;
+            avgTx = 0;
+            avgTy = 0;
             // No tag: same fallback as coords_auto — predicted mode uses
             // tuning.targetvelo; manual mode uses MANUAL_RPM.
             targetRPM = rpmManual ? MANUAL_RPM : tuning.targetvelo;
@@ -221,6 +289,46 @@ public class LimelightDistance extends OpMode {
         // scaleRange(0, 0.7) is set in init, so send the converted value,
         // exactly like coords_auto.
         hoodServo.setPosition(clamp(targetHoodPos / 0.7, 0, 1));
+
+        // --- turret auto-aim: coords_auto form (robot-proven Dec 10) ---
+        // CRservoPID target defaults to 0, so update(avgTx) drives the aim
+        // error avgTx -> 0 directly. With tuning's negative hood gains this
+        // is the sign that works on the robot; the setTarget(turretNow+tx)
+        // position form drove the turret the wrong way. TURRET_TX_SIGN /
+        // TURRET_ZERO_OFFSET_DEG default to the exact coords_auto behavior.
+        turretNow = hoodangle() - hoodStart;   // telemetry only now
+        boolean aimActive = aimEnabled && valid && detectedTagCount > 0;
+        if (aimActive && !prevAimActive) {
+            // Fresh aim: reset I/D (setTarget(0) keeps the coords_auto
+            // target-0 behavior). Without this, integral accumulated
+            // while tags were visible during setup winds up and the
+            // turret drives the wrong way until it unwinds. coords_auto
+            // gets this fresh start implicitly when X toggles autohood on.
+            lefthoodPID.setTarget(0);
+            righthoodPID.setTarget(0);
+        }
+        prevAimActive = aimActive;
+        if (aimActive) {
+            double aimError = TURRET_TX_SIGN * (avgTx - TURRET_ZERO_OFFSET_DEG);
+            lefthoodPID.update(aimError);
+            righthoodPID.update(aimError);
+            aimed = Math.abs(avgTx) < AIM_FEED_GATE_DEG;
+            if (aimed && !prevAimed) {
+                // Dump accumulated integral at center so it cannot push
+                // the turret past the target and oscillate.
+                lefthoodPID.setTarget(0);
+                righthoodPID.setTarget(0);
+            }
+            prevAimed = aimed;
+        } else {
+            aimed = false;
+            prevAimed = false;
+            lefthoodPID.stop();
+            righthoodPID.stop();
+            double turretStick = deadband(gamepad2.left_stick_x, 0.08);
+            lefthood.setPower(turretStick);
+            righthood.setPower(turretStick);
+        }
 
         // --- flywheels: hold gamepad2.a to spin at targetRPM through VelocityPID ---
         double spinTarget = gamepad2.a ? targetRPM : 0;
@@ -263,8 +371,9 @@ public class LimelightDistance extends OpMode {
         // Right trigger feeds only at speed; until then transfer holds at -0.5.
         // Left trigger intakes with transfer holding. Outtake is on B here
         // (coords_auto uses Y, but bench Y toggles RPM manual/predicted).
+        boolean feedReady = atSpeed && (!aimEnabled || aimed);
         if (gamepad2.right_trigger > 0.1) {
-            if (atSpeed) {
+            if (feedReady) {
                 intake.setPower(gamepad2.right_trigger);
                 transfer.setPower(gamepad2.right_trigger);
             } else {
@@ -306,6 +415,12 @@ public class LimelightDistance extends OpMode {
         telemetry.addData("Target Hood Pos", "%.3f", targetHoodPos);
         telemetry.addData("Hood send (scaled)", "%.3f", clamp(targetHoodPos / 0.7, 0, 1));
         telemetry.addData("Hood trim", "%.2f", hoodTrim);
+        telemetry.addData("Aim", aimEnabled ? "AUTO" : "MANUAL (LB toggles)");
+        telemetry.addData("Avg TX", "%.2f", avgTx);
+        telemetry.addData("Turret angle", "%.1f", turretNow);
+        telemetry.addData("Turret power", "%.2f", lefthood.getPower());
+        telemetry.addData("Aimed", aimed);
+        telemetry.addData("Feed ready", feedReady);
         telemetry.update();
     }
 
@@ -313,6 +428,23 @@ public class LimelightDistance extends OpMode {
     public void stop(){
         leftshooterPID.stop();
         rightshooterPID.stop();
+        // CRservoPID.stop() does not cut power — set it explicitly.
+        lefthood.setPower(0);
+        righthood.setPower(0);
+    }
+
+    private double hoodangle() {
+        double angles = hoodvolt.getVoltage() / 3.3 * 360;
+        double deltaAngle = angles - lastAngles2;
+        if (deltaAngle < -180) deltaAngle += 360;
+        else if (deltaAngle > 180) deltaAngle -= 360;
+        angle2 += deltaAngle;
+        lastAngles2 = angles;
+        return angle2;
+    }
+
+    private double deadband(double v, double d) {
+        return Math.abs(v) < d ? 0 : v;
     }
 
     public double getDistanceFromTag(double ta){
