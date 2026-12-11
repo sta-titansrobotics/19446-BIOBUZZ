@@ -488,6 +488,12 @@ public class coords_auto extends OpMode {
                 telemetry.addLine("2");
             }
         }
+
+        lefthood.setPower(tuning.hoodpower);
+        righthood.setPower(tuning.hoodpower);
+        telemetry.addData("encoder", hoodangle());
+
+        telemetry.update();
     }
 
     /** This method is called once at the start of the OpMode.
