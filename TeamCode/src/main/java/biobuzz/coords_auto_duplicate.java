@@ -158,22 +158,32 @@ public class coords_auto_duplicate extends OpMode {
     // ---- NEW (duplicate only): SOTM + odometry tracking ----
     // Red HIVE target points (inches, field frame). The nearer one is
     // used for odometry distance/bearing.
+    // TeleOp start pose = Case1 park pose (field frame, inches/deg).
+    private static final double START_X_INCHES = 13;
+    private static final double START_Y_INCHES = 96;
+    private static final double START_HEADING_DEG = 0;
     private static final double HIVE1_X = 57.5;
     private static final double HIVE1_Y = 57.5;
     private static final double HIVE2_X = 57.5;
     private static final double HIVE2_Y = 83.5;
-    // Crossing this y flips the turret 180 deg: CCW above, CW below.
-    private static final double FLIP_Y_INCHES = 70.0;
     // SOTM constants. Flight time t = FLIGHT_B + FLIGHT_A * d (seconds).
     private static final double SOTM_SIGN = 1.0; // flip to -1 if lead goes the wrong way
     private static final double SOTM_MAX_SPEED = 14.0; // in/s
     private static final double SOTM_MIN_SPEED = 3.0; // in/s
     private static final double SOTM_MAX_LEAD_DEG = 12.0;
-    private static final double FLIGHT_A = 0.0035;
-    private static final double FLIGHT_B = 0.20;
+    // Flight time measured from Ethan's 30 fps clips (Dec 11):
+    // clip 1 (older, slower velocity): 11 frames = 0.367 s at
+    // ~50 in. Clip 2 (current velocity): ~3.5 frames = 0.117 s at
+    // ~37 in. The two clips use different flywheel velocities, so
+    // they cannot share one A/B fit; the constants below anchor to
+    // clip 2 (current velocity) with t ~ d / 320 in/s:
+    // 0.01 + 0.0029*37.5 = 0.119 s. Provisional until a far
+    // (~110-120 in) clip at current velocity fits A from data.
+    private static final double FLIGHT_A = 0.0029;
+    private static final double FLIGHT_B = 0.01;
     // Odometry turret P-control (same gains/sign as the autos' preset).
-    private static final double ODO_TURRET_SIGN = -1.0;
-    private static final double ODO_TURRET_KP = 0.02;
+    private static final double ODO_TURRET_SIGN = 1.0;
+    private static final double ODO_TURRET_KP = 0.012;
     private static final double ODO_TURRET_MAX_POWER = 0.7;
     private static final double ODO_TURRET_TOL_DEG = 3.0;
 
@@ -193,10 +203,6 @@ public class coords_auto_duplicate extends OpMode {
     double odoBearingDeg = 0;
     double shootDistance = 0;
     boolean usingOdoDistance = false;
-    double prevRobotY = 0;
-    boolean flipInitialized = false;
-    boolean turretFlipping = false;
-    double turretFlipTargetDeg = 0;
 
     @Override
     public void init() {
@@ -219,6 +225,27 @@ public class coords_auto_duplicate extends OpMode {
         lefthood = hardwareMap.get(CRServo.class, "lefthood");
         righthood = hardwareMap.get(CRServo.class, "righthood");
         pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");
+        // Match Pedro Constants.localizerConfig exactly, so this raw
+        // Pinpoint pose is the same robot-center pose the autos use.
+        // Without setOffsets, getPosition() reports the pod tracking
+        // point instead — up to ~8.9 in from center, rotating with
+        // heading, which corrupts odometry distance/bearing.
+        pinpoint.setEncoderResolution(
+                GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
+        pinpoint.setOffsets(6.3920551209937875, -6.124514482152744,
+                DistanceUnit.INCH);
+        pinpoint.setEncoderDirections(
+                GoBildaPinpointDriver.EncoderDirection.FORWARD,
+                GoBildaPinpointDriver.EncoderDirection.FORWARD);
+        // Start-pose frame: assume the robot sits at Case1's park pose
+        // (13, 96, 0) when TeleOp inits. This puts the Pinpoint pose
+        // in the same 0-144 field frame the autos use, so odometry
+        // distance/bearing to the HIVE points are meaningful. Only
+        // valid when the robot really is at that pose at init (Case1
+        // park, or placed there in practice).
+        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH,
+                START_X_INCHES, START_Y_INCHES,
+                AngleUnit.DEGREES, START_HEADING_DEG));
 
         limelight3A = hardwareMap.get(Limelight3A.class, "limelight");
         limelight3A.pipelineSwitch(0);
@@ -340,15 +367,14 @@ public class coords_auto_duplicate extends OpMode {
         }
 
         // Turret control priority:
-        // 1) 180-degree flip in progress (y crossed 70) — finish the flip
-        //    unless the Limelight locks on, which takes over immediately.
-        // 2) Tags visible — Limelight lock (with SOTM lead when enabled).
-        // 3) No tags — odometry aim at the nearest red HIVE point.
+        // 1) Tags visible — Limelight lock (with SOTM lead when enabled).
+        // 2) No tags — odometry aim at the nearest red HIVE point.
         // Manual left stick overrides odometry aim whenever it is moved.
+        // (The y = 70 180-degree flip was removed Dec 11 — the driver
+        // controls turret flips manually.)
         boolean manualTurret = Math.abs(gamepad2.left_stick_x) > 0.08;
         if (autohood) {
             if (tagsVisible) {
-                turretFlipping = false;
                 telemetry.addLine("~~~~~~~~~~~~~~~~~~detecting (" + detectedTagCount + " tags)~~~~~~~~~~~~~~~~~~~~~");
                 telemetry.addData("Avg TX", avgTx);
                 telemetry.addData("power", lefthood.getPower());
@@ -356,25 +382,11 @@ public class coords_auto_duplicate extends OpMode {
                 lefthoodPID.update(aimTx);
                 righthoodPID.update(aimTx);
             } else if (manualTurret) {
-                turretFlipping = false;
                 lefthoodPID.stop();
                 righthoodPID.stop();
                 double stickPower = gamepad2.b ? gamepad2.left_stick_x / 2 : gamepad2.left_stick_x;
                 lefthood.setPower(stickPower);
                 righthood.setPower(stickPower);
-            } else if (turretFlipping) {
-                telemetry.addLine("!!! TURRET FLIP 180 !!!");
-                lefthoodPID.stop();
-                righthoodPID.stop();
-                double err = wrapDeg(turretFlipTargetDeg - turretRelDeg());
-                double power = Math.abs(err) < ODO_TURRET_TOL_DEG ? 0
-                        : clamp(ODO_TURRET_SIGN * ODO_TURRET_KP * err,
-                        -ODO_TURRET_MAX_POWER, ODO_TURRET_MAX_POWER);
-                lefthood.setPower(power);
-                righthood.setPower(power);
-                if (Math.abs(err) < ODO_TURRET_TOL_DEG) {
-                    turretFlipping = false;
-                }
             } else {
                 telemetry.addLine("!!! NO TAGS - ODOMETRY AIM !!!");
                 lefthoodPID.stop();
@@ -476,7 +488,6 @@ public class coords_auto_duplicate extends OpMode {
         telemetry.addData("SOTM offset deg", sotmOffsetDeg);
         telemetry.addData("SOTM aim error", sotmAimErrorDeg);
         telemetry.addData("SOTM ready", sotmReady);
-        telemetry.addData("Turret flipping", turretFlipping);
 
 
         telemetry.addLine("");
@@ -558,11 +569,8 @@ public class coords_auto_duplicate extends OpMode {
     }
 
     /**
-     * Pinpoint odometry: robot pose in inches, distance and bearing to
-     * the nearer red HIVE point, and the y = 70 turret-flip trigger.
-     * Crossing above 70 in starts a 180 deg CCW flip; crossing below
-     * starts a 180 deg CW flip. The Limelight lock overrides the flip
-     * the moment tags are visible.
+     * Pinpoint odometry: robot pose in inches, distance and bearing
+     * to the nearer red HIVE point.
      */
     private void updateOdometry(Pose2D pose) {
         robotX = pose.getX(DistanceUnit.INCH);
@@ -576,21 +584,6 @@ public class coords_auto_duplicate extends OpMode {
         odoDistance = Math.min(d1, d2);
         odoBearingDeg = Math.toDegrees(Math.atan2(targetY - robotY, targetX - robotX));
 
-        if (!flipInitialized) {
-            prevRobotY = robotY;
-            flipInitialized = true;
-            return;
-        }
-        if (prevRobotY <= FLIP_Y_INCHES && robotY > FLIP_Y_INCHES) {
-            // Crossed into y > 70: flip 180 counterclockwise.
-            turretFlipTargetDeg = turretRelDeg() + 180;
-            turretFlipping = true;
-        } else if (prevRobotY >= FLIP_Y_INCHES && robotY < FLIP_Y_INCHES) {
-            // Crossed into y < 70: flip 180 clockwise.
-            turretFlipTargetDeg = turretRelDeg() - 180;
-            turretFlipping = true;
-        }
-        prevRobotY = robotY;
     }
 
     /**
@@ -600,10 +593,10 @@ public class coords_auto_duplicate extends OpMode {
      * Only active with tags visible; sotmReady gates feeding.
      */
     private void updateSotm() {
-        // This driver version has no getVelocity(); getVelX/getVelY are
-        // robot-frame mm/s (X forward, Y strafe). Rotate into the field
-        // frame with the current heading. If the strafe sign test
-        // fails, negate vyRobot.
+        // This driver version has no getVelocity(); getVelX/getVelY take
+        // a DistanceUnit and return robot-frame velocity per second
+        // (X forward, Y strafe). Rotate into the field frame with the
+        // current heading. If the strafe sign test fails, negate vyRobot.
         double vxRobot = pinpoint.getVelX(DistanceUnit.INCH);
         double vyRobot = pinpoint.getVelY(DistanceUnit.INCH);
         double headingRad = Math.toRadians(robotHeadingDeg);
@@ -751,7 +744,7 @@ public class coords_auto_duplicate extends OpMode {
 
     public double getVelocityFromDistance(double d){
         if (d<=50) {
-            return 612.919 - 0.138411 * d + 0.04 * d * d;
+            return 602.919 - 0.138411 * d + 0.04 * d * d;
         } else {
             return (d/4)+695;
         }

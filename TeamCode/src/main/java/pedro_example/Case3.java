@@ -120,10 +120,10 @@ public class Case3 extends LinearOpMode {
     private static final double TURRET_ANGLE_TIMEOUT_SECONDS = 2.5;
 
     // Poses
-    private final Pose startPose = p.of(34, 9.2764, 180);
+    private final Pose startPose = p.of(34, 9.2764, 180); // Case1 start
     // FIELD-VERIFY: x = 3.10 is wall-overlap close for an 18-in robot
     // unless the pose origin is offset.
-    private final Pose gardenEnd = p.of(9, 9.28, 180);
+    private final Pose gardenEnd = p.of(9, 9.28, 180); // Case1 intakePose
     // Side flower (bottom flower) — FIELD-VERIFY alignment and contact.
     // West flower (0, 48.6): approach heading west. flowerPose center
     // 16.5 in from the wall mirrors Case1's tuned Flower distance
@@ -269,20 +269,28 @@ public class Case3 extends LinearOpMode {
     private Command checkTip() {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
+            private double lowestTy = Double.MAX_VALUE;
             private int tagFrames = 0;
 
             @Override public void start() {
                 timer.reset();
+                lowestTy = Double.MAX_VALUE;
                 tagFrames = 0;
             }
 
             @Override public void execute() {
-                if (detectedTagCount > 0) tagFrames++;
+                if (detectedTagCount > 0) {
+                    tagFrames++;
+                    if (avgTy < lowestTy) lowestTy = avgTy;
+                }
             }
 
             @Override public boolean done() {
-                if (timer.seconds() < 0.4) return false;
-                hiveTipped = sawTagsBefore && tagFrames == 0;
+                if (timer.seconds() < 0.6) return false;
+                boolean tyDropped = tagFrames > 0
+                        && (tyBefore - lowestTy) > TIP_TY_DROP;
+                boolean tagsGone = tagFrames == 0;
+                hiveTipped = sawTagsBefore && (tyDropped || tagsGone);
                 return true;
             }
         };
@@ -291,31 +299,42 @@ public class Case3 extends LinearOpMode {
     private Command gardenIntakeDrive() {
         return new BaseCommand() {
             private final ElapsedTime timer = new ElapsedTime();
-            private double duration;
+            private double totalDistance;
 
-            @Override public void start() {
+            @Override
+            public void start() {
                 timer.reset();
-                double totalDist = Math.hypot(gardenEnd.x() - startPose.x(), gardenEnd.y() - startPose.y());
-                duration = totalDist / GARDEN_SPEED_IN_PER_SEC;
+                totalDistance = Math.hypot(gardenEnd.x() - startPose.x(), gardenEnd.y() - startPose.y());
+                follower.hold(startPose);
             }
 
-            @Override public void execute() {
-                double t = Math.min(1.0, timer.seconds() / duration);
-                double x = startPose.x() + (gardenEnd.x() - startPose.x()) * t;
-                double y = startPose.y() + (gardenEnd.y() - startPose.y()) * t;
-                double h = startPose.heading() + wrapDeg(gardenEnd.heading() - startPose.heading()) * t;
-                follower.hold(p.of(x, y, h));
+            @Override
+            public void execute() {
+                // Case1-identical: heading held constant at 180 the
+                // whole garden run — no heading interpolation, so
+                // the robot translates without rotating.
+                double progress = totalDistance <= 0 ? 1.0
+                        : clamp(timer.seconds() * GARDEN_SPEED_IN_PER_SEC / totalDistance, 0, 1);
+                double x = startPose.x() + (gardenEnd.x() - startPose.x()) * progress;
+                double y = startPose.y() + (gardenEnd.y() - startPose.y()) * progress;
+                follower.hold(p.of(x, y, 180));
             }
 
-            @Override public boolean done() {
+            @Override
+            public boolean done() {
                 double dx = gardenEnd.x() - follower.pose().x();
                 double dy = gardenEnd.y() - follower.pose().y();
-                boolean arrived = timer.seconds() >= duration && Math.hypot(dx, dy) < 2.0;
-                return arrived || timer.seconds() > GARDEN_TIMEOUT_SECONDS;
+                boolean arrived = Math.hypot(dx, dy) < 2.0;
+                return (timer.seconds() * GARDEN_SPEED_IN_PER_SEC >= totalDistance && arrived)
+                        || timer.seconds() > GARDEN_TIMEOUT_SECONDS;
+            }
+
+            @Override
+            public void end(EndCondition endCondition) {
+                follower.hold(gardenEnd);
             }
         };
     }
-
 
     private Command aimTurret() {
         return new BaseCommand() {
@@ -625,7 +644,7 @@ public class Case3 extends LinearOpMode {
                     if (!baselineRecorded) {
                         tyBefore = avgTy;
                         baselineRecorded = true;
-                    } else if ((tyBefore - avgTy) > TIP_TY_DROP) {
+                    } else if (Math.abs(avgTy - tyBefore) > TIP_TY_DROP) {
                         teammateTipped = true;
                     }
                 }
@@ -665,7 +684,6 @@ public class Case3 extends LinearOpMode {
 
     private Command notTippedSequence() {
         return sequential(
-                shootVolley(),
                 follow(follower, pathPark()),
                 holdPark()
         );
@@ -686,6 +704,8 @@ public class Case3 extends LinearOpMode {
                 deadline(gardenIntakeDrive(), intakeElements()),
                 deadline(waitMs(GARDEN_DWELL_MS), intakeElements()),
                 follow(follower, path2()),
+
+
 
                 // 3) Our tip landed: wait for the teammate tip, then the
                 //    flower sequence. No tip: shoot the garden pollen

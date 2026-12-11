@@ -279,7 +279,8 @@ public class Case1 extends LinearOpMode {
                 // recordTyBefore(). No tags visible -> no measurement, so
                 // default to "not tipped" and shoot volley 2. A lost tag
                 // is NOT a tip.
-                hiveTipped = detectedTagCount == 0;
+                hiveTipped = detectedTagCount > 0
+                        && (tyBefore - avgTy) > TIP_TY_DROP;
             }
             @Override public boolean done() { return true; }
         };

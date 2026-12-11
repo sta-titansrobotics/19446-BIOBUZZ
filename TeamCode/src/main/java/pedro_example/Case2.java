@@ -275,9 +275,6 @@ public class Case2 extends LinearOpMode {
             @Override public void execute() {
                 if (detectedTagCount > 0) {
                     if (!baselineRecorded) {
-                        tyBefore = avgTy;
-                        baselineRecorded = true;
-                    } else if ((tyBefore - avgTy) > TIP_TY_DROP) {
                         hiveTipped = true;
                     }
                 }
