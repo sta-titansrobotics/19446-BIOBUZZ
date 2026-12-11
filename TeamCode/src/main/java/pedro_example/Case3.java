@@ -290,7 +290,7 @@ public class Case3 extends LinearOpMode {
                 boolean tyDropped = tagFrames > 0
                         && (tyBefore - lowestTy) > TIP_TY_DROP;
                 boolean tagsGone = tagFrames == 0;
-                hiveTipped = sawTagsBefore && (tyDropped || tagsGone);
+                hiveTipped = detectedTagCount == 0;
                 return true;
             }
         };
@@ -642,9 +642,7 @@ public class Case3 extends LinearOpMode {
             @Override public void execute() {
                 if (detectedTagCount > 0) {
                     if (!baselineRecorded) {
-                        tyBefore = avgTy;
-                        baselineRecorded = true;
-                    } else if (Math.abs(avgTy - tyBefore) > TIP_TY_DROP) {
+
                         teammateTipped = true;
                     }
                 }
@@ -684,6 +682,8 @@ public class Case3 extends LinearOpMode {
 
     private Command notTippedSequence() {
         return sequential(
+
+                shootVolley(),
                 follow(follower, pathPark()),
                 holdPark()
         );
@@ -698,6 +698,7 @@ public class Case3 extends LinearOpMode {
                 shootElements(SHOOT_TIME),
                 waitMs(1000),
                 stopShooter(),
+                waitMs(2000),
                 checkTip(),
 
                 // 2) Intake from the garden.

@@ -3,6 +3,7 @@ package biobuzz;
 import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.canvas.Canvas;
 import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
+import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.hardware.bosch.BNO055IMU;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.limelightvision.LLResult;
@@ -40,6 +41,7 @@ import biobuzz.subsystems.MotorPID;
 import biobuzz.subsystems.VelocityPID;
 import biobuzz.tuning;
 
+@Config
 @TeleOp
 public class coords_auto_duplicate extends OpMode {
 
@@ -171,6 +173,17 @@ public class coords_auto_duplicate extends OpMode {
     private static final double SOTM_MAX_SPEED = 14.0; // in/s
     private static final double SOTM_MIN_SPEED = 3.0; // in/s
     private static final double SOTM_MAX_LEAD_DEG = 12.0;
+    // Dashboard-tunable (Dec 11): flywheel velocity correction per
+    // in/s of approach speed. The ball inherits the robot's velocity,
+    // so approaching needs less flywheel: target = curve(d) -
+    // VEL_PER_INS * vToward. 2.2 = 710 ticks/s / ~320 in/s ball speed
+    // (clip 2). Shots long while approaching -> raise; short -> lower.
+    public static double VEL_PER_INS = 2.2;
+    // Dashboard-tunable: minimum target change (ticks/s) before
+    // setTarget() is re-sent while SOTM is on. setTarget() resets
+    // PID I/D, so re-sending on every small moving-distance change
+    // makes the flywheels hunt/overshoot. Stationary keeps 5.
+    public static double SOTM_RESEND_TOL = 15;
     // Flight time measured from Ethan's 30 fps clips (Dec 11):
     // clip 1 (older, slower velocity): 11 frames = 0.367 s at
     // ~50 in. Clip 2 (current velocity): ~3.5 frames = 0.117 s at
@@ -182,8 +195,8 @@ public class coords_auto_duplicate extends OpMode {
     private static final double FLIGHT_A = 0.0029;
     private static final double FLIGHT_B = 0.01;
     // Odometry turret P-control (same gains/sign as the autos' preset).
-    private static final double ODO_TURRET_SIGN = 1.0;
-    private static final double ODO_TURRET_KP = 0.012;
+    private static final double ODO_TURRET_SIGN = -1.0;
+    private static final double ODO_TURRET_KP = 0.02;
     private static final double ODO_TURRET_MAX_POWER = 0.7;
     private static final double ODO_TURRET_TOL_DEG = 3.0;
 
@@ -193,6 +206,7 @@ public class coords_auto_duplicate extends OpMode {
     double sotmOffsetDeg = 0;
     double sotmAimErrorDeg = 0;
     double robotSpeedInPerSec = 0;
+    double vTowardField = 0; // in/s toward the HIVE (negative = retreating)
     double flightTimeSec = 0;
     boolean sotmReady = false;
 
@@ -309,9 +323,20 @@ public class coords_auto_duplicate extends OpMode {
             shootDistance = odoDistance;
         }
 
-        targetVelo = shootDistance > 0 ? getVelocityFromDistance(shootDistance) : tuning.targetvelo;
+        // Velocity: curve on the real distance, then subtract the
+        // approach-speed correction when SOTM is on. (The virtual
+        // sotmDistance still drives the aim lead; routing velocity
+        // through it under-corrected by ~30 ticks/s at 14 in/s
+        // approach, because the curve slope is only 0.25/inch.)
+        double baseVelo = shootDistance > 0
+                ? getVelocityFromDistance(tagsVisible ? avgDistance : shootDistance)
+                : tuning.targetvelo;
+        targetVelo = (sotmEnabled && tagsVisible)
+                ? baseVelo - VEL_PER_INS * vTowardField
+                : baseVelo;
         double spinTarget = gamepad2.a ? targetVelo : 0;
-        if (Math.abs(spinTarget - lastSpinTarget) > 5) {
+        double resendTol = sotmEnabled ? SOTM_RESEND_TOL : 5;
+        if (Math.abs(spinTarget - lastSpinTarget) > resendTol) {
             leftshooterPID.setTarget(spinTarget);
             rightshooterPID.setTarget(spinTarget);
             lastSpinTarget = spinTarget;
@@ -488,6 +513,8 @@ public class coords_auto_duplicate extends OpMode {
         telemetry.addData("SOTM offset deg", sotmOffsetDeg);
         telemetry.addData("SOTM aim error", sotmAimErrorDeg);
         telemetry.addData("SOTM ready", sotmReady);
+        telemetry.addData("vToward (in/s)", vTowardField);
+        telemetry.addData("VEL_PER_INS", VEL_PER_INS);
 
 
         telemetry.addLine("");
@@ -606,6 +633,7 @@ public class coords_auto_duplicate extends OpMode {
 
         boolean tagsVisible = detectedTagCount > 0 && avgDistance > 0;
         if (!tagsVisible) {
+            vTowardField = 0;
             sotmDistance = avgDistance;
             sotmOffsetDeg = 0;
             sotmAimErrorDeg = avgTx;
@@ -618,6 +646,7 @@ public class coords_auto_duplicate extends OpMode {
         double losRad = Math.toRadians(losDeg);
         // Split field velocity into toward-target and rightward parts.
         double vToward = vx * Math.cos(losRad) + vy * Math.sin(losRad);
+        vTowardField = vToward;
         double vRight = -vx * Math.sin(losRad) + vy * Math.cos(losRad);
 
         flightTimeSec = FLIGHT_B + FLIGHT_A * avgDistance;
@@ -744,7 +773,7 @@ public class coords_auto_duplicate extends OpMode {
 
     public double getVelocityFromDistance(double d){
         if (d<=50) {
-            return 602.919 - 0.138411 * d + 0.04 * d * d;
+            return 612.919 - 0.138411 * d + 0.04 * d * d;
         } else {
             return (d/4)+695;
         }

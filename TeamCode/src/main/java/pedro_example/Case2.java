@@ -134,8 +134,7 @@ public class Case2 extends LinearOpMode {
 
     private Path path6() { return line(startPose, Flower).linear(startPose, Flower); }
     private Path path7() { return line(Flower, startPose).linear(Flower, startPose); }
-    private Path path1() { return line(startPose, pose1Prob).linear(startPose, pose1Prob); }
-    private Path path2() { return line(pose1Prob, controlPose).linear(pose1Prob, controlPose); }
+    private Path path1() { return line(startPose, controlPose).linear(startPose, controlPose); }
     private Path path3() { return line(controlPose, pose2Prob).linear(controlPose, pose2Prob); }
     private Path pathPark() { return line(startPose, park).linear(startPose, park); }
 
@@ -592,9 +591,8 @@ public class Case2 extends LinearOpMode {
                 // Sweep the two likely pollen zones. Intake stays off on
                 // path3 so auto cannot end controlling more than 4
                 // elements; pose2Prob becomes TeleOp start positioning.
-                deadline(follow(follower, path1()), intakeElements()),
-                deadline(follow(follower, path2()), intakeElements()),
-                follow(follower, path3()),
+                follow(follower, path1()),
+                deadline(follow(follower, path3()), intakeElements()),
                 holdPark()
         );
     }
