@@ -117,7 +117,7 @@ public class Case1Blue extends LinearOpMode {
 // robot heading there is 90, so turret rel = -152.9. Confirm against
 // "Turret angle" telemetry when manually aimed at the HIVE from
 // HiveTip2 and adjust this number to match.
-    private static final double TURRET_PRESET_HIVE_TIP2_DEG = -153;
+    private static final double TURRET_PRESET_HIVE_TIP2_DEG = -30;
     private static final double TURRET_ANGLE_SIGN = -1.0; // flip to +1 if turret rotates away from target
     private static final double TURRET_ANGLE_KP = 0.02;
     private static final double TURRET_ANGLE_MAX_POWER = 0.7;
