@@ -80,7 +80,7 @@ public class Case2Blue extends LinearOpMode {
     private double tyBefore = 0;
     private boolean hiveTipped = false;
     private static final double TIP_TY_DROP = 5.0; // degrees — MEASURE THIS on the bench
-    private static final int[] TARGET_TAG_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
+    private static final int[] TARGET_TAG_IDS = {38, 39, 40, 41, 42, 43, 44, 45};
 
     // Case2 waits for the teammate to tip the HIVE before running its
     // sequence. If no tip is detected within this window, the robot
